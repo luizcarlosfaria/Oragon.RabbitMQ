@@ -71,7 +71,7 @@ public static class RabbitMqFixture
                 publisherConfirmationTrackingEnabled: true
             )).ConfigureAwait(false);
 
-        _ = await channel.QueueDeclareAsync(queueName, durable: false, exclusive: false, autoDelete: false).ConfigureAwait(false);
+        _ = await channel.QueueDeclareAsync(queueName, durable: true, exclusive: false, autoDelete: false).ConfigureAwait(false);
 
         for (int i = 0; i < messageCount; i++)
         {
@@ -119,7 +119,7 @@ public static class RabbitMqFixture
                 publisherConfirmationTrackingEnabled: true
             )).ConfigureAwait(false);
 
-        _ = await channel.QueueDeclareAsync(warmupQueue, durable: false, exclusive: false, autoDelete: true).ConfigureAwait(false);
+        _ = await channel.QueueDeclareAsync(warmupQueue, durable: true, exclusive: false, autoDelete: true).ConfigureAwait(false);
 
         byte[] body = System.Text.Encoding.UTF8.GetBytes("{\"Id\":1,\"Value\":\"warmup\"}");
         for (int i = 0; i < 10; i++)

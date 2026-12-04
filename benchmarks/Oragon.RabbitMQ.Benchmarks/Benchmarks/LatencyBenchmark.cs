@@ -81,7 +81,7 @@ public class LatencyBenchmark
 
         try
         {
-            _ = await this.publishChannel.QueueDeclareAsync(queueName, durable: false, exclusive: false, autoDelete: false).ConfigureAwait(false);
+            _ = await this.publishChannel.QueueDeclareAsync(queueName, durable: true, exclusive: false, autoDelete: false).ConfigureAwait(false);
 
             (IChannel channel, string consumerTag) = this.MessageSize switch
             {
@@ -126,7 +126,7 @@ public class LatencyBenchmark
 
         try
         {
-            _ = await this.publishChannel.QueueDeclareAsync(queueName, durable: false, exclusive: false, autoDelete: false).ConfigureAwait(false);
+            _ = await this.publishChannel.QueueDeclareAsync(queueName, durable: true, exclusive: false, autoDelete: false).ConfigureAwait(false);
 
             await using ConfiguredAsyncDisposable helper = (this.MessageSize switch
             {
