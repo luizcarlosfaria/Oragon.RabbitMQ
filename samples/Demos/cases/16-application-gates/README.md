@@ -37,6 +37,7 @@ Scenarios:
   and processes the remaining message.
 - `AfterStopAsync` receives `IServiceProvider`, records stop status and releases
   any active lease.
+- The lease TTL of a real gate should be `MaxCycleDuration` (`MaxDuration + ShutdownBudget`) plus a safety slack (add the heartbeat timeout when an abandoned channel close must be covered), and `AfterStopAsync` (which runs exactly once, after the channel close is confirmed or abandoned) is where it is released. `ConsumeAsync` returns, not counting `AfterStopAsync`, within `max(MaxDuration, setup) + ShutdownBudget`.
 - No library code assumes or creates a `channel-lifecycle:{channelId}` lock.
 
 Acceptance:

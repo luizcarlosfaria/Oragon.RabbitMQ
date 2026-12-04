@@ -155,7 +155,7 @@ public class QueueConsumerExtendedTests
     }
 
     [Fact]
-    public async Task StopAsync_WithGracefulShutdown_ShouldLinkHostTokenIntoShutdownToken()
+    public async Task StopAsync_WithGracefulShutdown_ShouldSendBasicCancelBoundedByBudgetNotByHostToken()
     {
         // Arrange
         CancellationToken basicCancelToken = default;
@@ -182,9 +182,10 @@ public class QueueConsumerExtendedTests
         // Act - must complete without throwing even with the host token already canceled
         await queueConsumer.StopAsync(stopCts.Token);
 
-        // Assert - the shutdown token honors the host stop token (linked), bounded by DrainTimeout
+        // Assert - the basic.cancel is sent with the budget token only: an already canceled host token bounds the
+        // WAIT, never whether the cancellation is sent (the client does not send it with a canceled token).
         Assert.True(basicCancelToken.CanBeCanceled);
-        Assert.True(basicCancelToken.IsCancellationRequested);
+        Assert.False(basicCancelToken.IsCancellationRequested);
         channelMock.Verify(it => it.BasicCancelAsync(It.IsAny<string>(), false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -213,8 +214,9 @@ public class QueueConsumerExtendedTests
             It.IsAny<CancellationToken>()))
             .Callback((string queue, bool autoAck, string tag, bool noLocal, bool exclusive, IDictionary<string, object> arguments, IAsyncBasicConsumer consumer, CancellationToken cancellationToken) => queueConsumer = (AsyncEventingBasicConsumer)consumer)
             .ReturnsAsync(consumerTag);
+        // Like the real client: the cancel-ok reaches the consumer through the dispatcher (drain waits for it).
         _ = channelMock.Setup(it => it.BasicCancelAsync(consumerTag, false, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .Returns(() => queueConsumer.HandleBasicCancelOkAsync(consumerTag));
         _ = channelMock.Setup(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()))
             .Callback<ulong, bool, CancellationToken>((_, _, cancellationToken) => ackToken = cancellationToken)
             .Returns(ValueTask.CompletedTask);

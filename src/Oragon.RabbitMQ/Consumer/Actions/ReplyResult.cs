@@ -69,7 +69,20 @@ public class ReplyResult<T> : IAmqpResult
         }
         finally
         {
-            await replyChannel.CloseAsync(cancellationToken: CancellationToken.None).ConfigureAwait(true);
+            try
+            {
+                await replyChannel.CloseAsync(cancellationToken: CancellationToken.None).ConfigureAwait(true);
+            }
+            finally
+            {
+                // CloseAsync completes when this channel's dispatcher worker task completes, which runs its continuations
+                // INLINE on the worker's thread, possibly ahead of the connection reader loop (which awaits the same task
+                // while processing channel.close-ok). Continuing inline hands that thread to the rest of the consumer
+                // pipeline and the next handler; a synchronous wait there that needs the reader loop deadlocks the
+                // connection. ForceYielding only yields on an already-completed task (on a pending task the async builder
+                // still runs the continuation inline), hence the explicit yield instead of ConfigureAwait on CloseAsync.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            }
         }
     }
 }

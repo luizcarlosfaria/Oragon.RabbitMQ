@@ -13,7 +13,8 @@ This sample is documented in `samples/Attention.Primitives/README.md`. {% .lead 
 It demonstrates:
 
 - attention messages consumed by regular `MapQueue`;
-- dynamic work queue consumption with independent stop rules;
+- dynamic work queue consumption with independent stop rules and a bounded `ShutdownBudget`;
+- `HasPendingWork` to decide whether to republish the attention signal;
 - application-owned concurrency gates;
 - `IServiceProvider` in hooks;
 - no `MapAttentionQueue(...)`;

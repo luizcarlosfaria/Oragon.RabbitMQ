@@ -38,6 +38,7 @@ internal static class GracefulShutdownDemo
         IHost host = builder.Build();
         bool hostStarted = false;
         bool hostStopped = false;
+        bool hostDisposed = false;
         try
         {
             _ = host.Services
@@ -86,7 +87,7 @@ internal static class GracefulShutdownDemo
                     Console.WriteLine("Timeout handler started.");
                     _ = timeoutStarted.TrySetResult();
                     await Task.Delay(TimeSpan.FromMilliseconds(900), CancellationToken.None).ConfigureAwait(false);
-                    Console.WriteLine("Timeout handler completed after StopAsync returned.");
+                    Console.WriteLine("Timeout handler completed after StopAsync returned (abandoned: its late ack fails and the broker redelivers the message).");
                     _ = timeoutCompleted.TrySetResult();
                 })
                 .WithPrefetch(1)
@@ -139,15 +140,22 @@ internal static class GracefulShutdownDemo
             bool timeoutWasStillRunning = !timeoutCompleted.Task.IsCompleted;
             await timeoutCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
 
+            // StopAsync leaves the channel open; disposing the host closes it and the broker takes back every unacked delivery.
+            await DisposeHostAsync(host).ConfigureAwait(false);
+            hostDisposed = true;
+
             QueueDeclareOk cooperativeState = await WaitForReadyCountAsync(
                 publishChannel,
                 cooperativeQueue,
                 expectedCount: 0,
                 timeout: TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+            // The handler was abandoned when DrainTimeout expired: the channel close returned the unacked delivery and the
+            // late ack of the still-running handler fails, so the message is redelivered (at-least-once) and stays ready.
             QueueDeclareOk timeoutState = await WaitForReadyCountAsync(
                 publishChannel,
                 timeoutQueue,
-                expectedCount: 0,
+                expectedCount: 1,
                 timeout: TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
             var failures = new List<string>();
@@ -155,7 +163,7 @@ internal static class GracefulShutdownDemo
             Check(failures, "timeoutWasStillRunning", timeoutWasStillRunning, timeoutWasStillRunning);
             Check(failures, "stopDuration", stopWatch.Elapsed < TimeSpan.FromSeconds(2), stopWatch.Elapsed);
             Check(failures, "cooperativeReady", cooperativeState.MessageCount == 0, cooperativeState.MessageCount);
-            Check(failures, "timeoutReady", timeoutState.MessageCount == 0, timeoutState.MessageCount);
+            Check(failures, "timeoutRedelivered", timeoutState.MessageCount == 1, timeoutState.MessageCount);
 
             foreach (string failure in failures)
             {
@@ -183,14 +191,22 @@ internal static class GracefulShutdownDemo
                 await host.StopAsync().ConfigureAwait(false);
             }
 
-            if (host is IAsyncDisposable asyncDisposable)
+            if (!hostDisposed)
             {
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                await DisposeHostAsync(host).ConfigureAwait(false);
             }
-            else
-            {
-                host.Dispose();
-            }
+        }
+    }
+
+    private static async Task DisposeHostAsync(IHost host)
+    {
+        if (host is IAsyncDisposable asyncDisposable)
+        {
+            await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            host.Dispose();
         }
     }
 

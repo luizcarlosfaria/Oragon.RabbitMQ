@@ -156,6 +156,109 @@ public class AttentionPrimitivesIntegratedTests : IAsyncLifetime
     }
 
     [Fact(Timeout = 30000)]
+    public async Task DynamicConsumer_WhenCallerCancelsWhileHandlerInFlight_ShouldAckInFlightAndReturnTheRestToTheQueue()
+    {
+        string queue = NewQueueName();
+        using IConnection connection = await this.CreateConnectionAsync().ConfigureAwait(true);
+        using IChannel channel = await connection.CreateChannelAsync(new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
+
+        _ = await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, arguments: null);
+        await PublishAsync(channel, queue, new ExampleMessage { Name = "one", Age = 1 }).ConfigureAwait(true);
+        await PublishAsync(channel, queue, new ExampleMessage { Name = "two", Age = 2 }).ConfigureAwait(true);
+        await PublishAsync(channel, queue, new ExampleMessage { Name = "three", Age = 3 }).ConfigureAwait(true);
+
+        await using ServiceProvider sp = BuildServiceProvider(connection);
+        IAmqpDynamicQueueConsumer consumer = sp.GetRequiredService<IAmqpDynamicQueueConsumer>();
+        using CancellationTokenSource cts = new();
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool handlerTokenCanceled = false;
+
+        Task<DynamicQueueConsumeResult> consumeTask = consumer.ConsumeAsync(
+            new DynamicQueueConsumeRequest<ExampleMessage>
+            {
+                QueueName = queue,
+                Connection = connection,
+                PrefetchCount = 3,
+                MaxLocalConcurrency = 1,
+                ShutdownBudget = TimeSpan.FromSeconds(10),
+                OnMessageAsync = async (_, context) =>
+                {
+                    handlerStarted.TrySetResult();
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), context.CancellationToken).ConfigureAwait(true);
+                    handlerTokenCanceled = context.CancellationToken.IsCancellationRequested;
+                    return AmqpResults.Ack();
+                },
+            },
+            cts.Token);
+
+        await handlerStarted.Task.WaitAsync(WaitTimeout).ConfigureAwait(true);
+        await cts.CancelAsync().ConfigureAwait(true);
+        DynamicQueueConsumeResult result = await consumeTask.WaitAsync(WaitTimeout).ConfigureAwait(true);
+
+        QueueDeclareOk queueState = await channel.QueueDeclarePassiveAsync(queue);
+
+        // The in-flight message is acked; the buffered (prefetched) deliveries were never nacked individually and
+        // were returned by the channel close, so the count taken after the close sees them as ready.
+        Assert.Equal(DynamicQueueConsumeStatus.Interrupted, result.Status);
+        Assert.False(handlerTokenCanceled);
+        Assert.False(result.InFlightDrainTimedOut);
+        Assert.Equal(1, result.MessagesReceived);
+        Assert.Equal(1, result.MessagesAcked);
+        Assert.Equal(2, result.RemainingReadyCount);
+        Assert.True(result.HasPendingWork);
+        Assert.Equal(2u, queueState.MessageCount);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task DynamicConsumer_WhenShutdownBudgetIsExhausted_ShouldCloseChannelAndRequeueStuckMessage()
+    {
+        string queue = NewQueueName();
+        using IConnection connection = await this.CreateConnectionAsync().ConfigureAwait(true);
+        using IChannel channel = await connection.CreateChannelAsync(new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true));
+
+        _ = await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, arguments: null);
+        await PublishAsync(channel, queue, new ExampleMessage { Name = "stuck", Age = 1 }).ConfigureAwait(true);
+
+        await using ServiceProvider sp = BuildServiceProvider(connection);
+        IAmqpDynamicQueueConsumer consumer = sp.GetRequiredService<IAmqpDynamicQueueConsumer>();
+        TaskCompletionSource releaseHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        DynamicQueueConsumeResult result;
+        QueueDeclareOk queueState;
+        try
+        {
+            result = await consumer.ConsumeAsync(
+                new DynamicQueueConsumeRequest<ExampleMessage>
+                {
+                    QueueName = queue,
+                    Connection = connection,
+                    MaxDuration = TimeSpan.FromMilliseconds(300),
+                    ShutdownBudget = TimeSpan.FromMilliseconds(500),
+                    OnMessageAsync = async (_, _) =>
+                    {
+                        // Ignores its token on purpose.
+                        await releaseHandler.Task.ConfigureAwait(true);
+                        return AmqpResults.Ack();
+                    },
+                },
+                CancellationToken.None).WaitAsync(WaitTimeout).ConfigureAwait(true);
+
+            // Same connection as the stuck handler: proves the connection is not frozen by the channel close.
+            queueState = await channel.QueueDeclarePassiveAsync(queue).WaitAsync(WaitTimeout).ConfigureAwait(true);
+        }
+        finally
+        {
+            // Never leave the handler stuck: it would outlive the test and block the connection disposal.
+            releaseHandler.TrySetResult();
+        }
+
+        Assert.Equal(DynamicQueueConsumeStatus.MaxDurationReached, result.Status);
+        Assert.True(result.InFlightDrainTimedOut);
+        Assert.True(result.HasPendingWork);
+        Assert.Equal(1u, queueState.MessageCount);
+    }
+
+    [Fact(Timeout = 30000)]
     public async Task DynamicConsumer_WhenQueueDoesNotExist_ShouldReturnQueueMissing()
     {
         string queue = NewQueueName();

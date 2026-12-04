@@ -1,0 +1,3 @@
+- [Dynamic consumer shutdown model](dynamic-consumer-shutdown-model.md) — stop≠abort design, admission-gate proof, idle/limit ordering, test-starvation lesson
+- [RabbitMQ.Client 7 internals](rabbitmq-client-7-internals.md) — close-ok on reader loop awaits workers, inline-continuation deadlock, close ignores token (only WaitAsync bounds it), BasicCancel w/ canceled token never sent
+- [QueueConsumer shutdown model](queue-consumer-shutdown-findings.md) — revised 2026-12-04: wait in StopAsync (DI dispose order), handler vs settlement token, bounded close, no restart

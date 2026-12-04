@@ -32,6 +32,13 @@ public class Dispatcher
     public Type ReturnType { get; private set; }
 
     /// <summary>
+    /// True when the handler returns a <see cref="Task"/> (it is started inline on the consumer callback); false for
+    /// synchronous handlers (void or any other return type), which the consumer runs on the thread pool so that a
+    /// blocked handler can still be abandoned when the shutdown budget expires.
+    /// </summary>
+    internal bool IsAsynchronousHandler { get; }
+
+    /// <summary>
     /// Initialize the dispatcher
     /// </summary>
     public Dispatcher(ConsumerDescriptor consumerDescriptor)
@@ -44,6 +51,8 @@ public class Dispatcher
         this.argumentBinders = consumerDescriptor.BuildArgumentBinders();
 
         this.ReturnType = consumerDescriptor.Handler.Method.ReturnType;
+
+        this.IsAsynchronousHandler = typeof(Task).IsAssignableFrom(this.ReturnType);
 
         this.MessageType = this.argumentBinders.OfType<MessageObjectArgumentBinder>().Single().Type;
 
@@ -89,8 +98,7 @@ public class Dispatcher
         }
         catch (Exception exception)
         {
-            context.LogException(exception);
-            return this.consumerDescriptor.ResultForProcessFailure(context, exception);
+            return this.consumerDescriptor.ResolveProcessFailure(context, exception);
         }
         finally
         {

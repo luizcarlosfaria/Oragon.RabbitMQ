@@ -193,6 +193,14 @@ public async Task<IAmqpResult> HandleAttention(
 }
 ```
 
+Observacoes sobre o contrato final do consumo dinamico (apos a 1.10.0-alpha):
+
+- `HasPendingWork` no resultado substitui o conceito de `NeedMoreAttention`: quando `true`, a aplicacao pode republicar a atencao com `RequeueToTail`. O switch acima pode ser simplificado para `result.HasPendingWork ? Compose(RequeueToTail, Ack) : Ack`.
+- `ShutdownBudget` (default 30s) substitui `InFlightDrainTimeout`. Ele é dividido em drain (orçamento menos a reserva de close) e close (reserva de 20%, no mínimo 1s e no máximo metade do orçamento). Se o broker não confirmar o close no prazo, o close é abandonado em background e o ciclo retorna; o broker devolve as entregas ao processar o close ou ao detectar a perda da conexão (heartbeat). `MaxCycleDuration` (`MaxDuration + ShutdownBudget`) é a base para o TTL de lease/lock de gates externos; a garantia real é que `ConsumeAsync` retorna, sem contar `AfterStopAsync`, em até `max(MaxDuration, setup) + ShutdownBudget` (some o heartbeat à folga se o close abandonado precisar ser coberto).
+- Qualquer shutdown do canal, inclusive com código 200 (close normal da conexão pelo dono), interrompe o ciclo como `Interrupted`. Só 404 vira `QueueMissing`; `AlreadyClosed` ou cancelamento vira `Interrupted`; o resto (por exemplo 403) vira `Faulted` com `HasPendingWork` `true`. Falhas ao obter conexão ou canal retornam como resultado, e `AfterStopAsync` roda exatamente uma vez.
+- O handler roda inline: um handler que bloqueia antes do primeiro `await` não pode ser abandonado pelo orçamento. `Request.Body` é um buffer do `ArrayPool`, válido só até o fim do processamento (handler mais liquidação).
+- O token passado ao `ConsumeAsync` e um pedido de parada graciosa (status `Interrupted`); a mensagem em processamento termina e da ack. Entregas recebidas apos a parada ficam sem ack (unacked) e o close do canal as devolve; nao ha `BasicNack` individual.
+
 ## Relacao com specs existentes
 
 Os arquivos `spec/attention-queue-PTBR.md`, `spec/attention-queue-ENUS.md` e `spec/attention-queue-tech.md` descrevem o padrao Attention Queue em nivel conceitual e tecnico. Eles devem ser lidos como material historico/conceitual, porque ainda contem uma proposta mais opinativa com `MapAttentionQueue(...)`.

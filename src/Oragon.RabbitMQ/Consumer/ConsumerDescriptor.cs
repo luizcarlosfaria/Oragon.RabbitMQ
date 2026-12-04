@@ -341,6 +341,58 @@ public class ConsumerDescriptor : IConsumerDescriptor
     }
     #endregion
 
+    #region Shutdown cancellation
+
+    /// <summary>
+    /// Result used when a handler or a settlement is canceled by the consumer's own shutdown. A distinct instance
+    /// (not <see cref="AmqpResults.LeaveUnsettled"/>) so the consumer can tell it apart from a user's choice.
+    /// </summary>
+    internal static readonly LeaveUnsettledResult UnsettledByShutdown = new();
+
+    /// <summary>
+    /// True when <paramref name="exception"/> is a cancellation and the consumer's own token in
+    /// <paramref name="context"/> is canceled (stop/dispose, <see cref="GracefulShutdownOptions.CancelContextTokenOnStop"/>
+    /// or the exhausted shutdown budget). A cancellation raised by user code while that token is intact is a regular failure.
+    /// </summary>
+    internal static bool IsShutdownCancellation(IAmqpContext context, Exception exception)
+    {
+        return IsCancellation(exception) && context != null && context.CancellationToken.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// An <see cref="OperationCanceledException"/>, or an <see cref="AggregateException"/> wrapping exactly one (a
+    /// synchronous handler that blocks with <c>Task.Wait()</c>/<c>.Result</c> on a canceled task).
+    /// </summary>
+    private static bool IsCancellation(Exception exception)
+    {
+        if (exception is OperationCanceledException)
+        {
+            return true;
+        }
+
+        return exception is AggregateException aggregate
+            && aggregate.Flatten().InnerExceptions is { Count: 1 } inner
+            && inner[0] is OperationCanceledException;
+    }
+
+    /// <summary>
+    /// Single entry point for handler failures (synchronous throw, faulted or canceled task). A cancellation caused by
+    /// the consumer's shutdown is not a processing failure: the delivery is left unsettled and the channel close returns
+    /// it to the queue. Anything else goes to <see cref="ResultForProcessFailure"/>, exactly as before.
+    /// </summary>
+    internal IAmqpResult ResolveProcessFailure(IAmqpContext context, Exception exception)
+    {
+        if (IsShutdownCancellation(context, exception))
+        {
+            return UnsettledByShutdown;
+        }
+
+        context.LogException(exception);
+        return this.ResultForProcessFailure(context, exception);
+    }
+
+    #endregion
+
     #region ResultForResultExecutionFailure / WhenResultExecutionFail(IAmqpResult amqpResult)
 
     /// <summary>

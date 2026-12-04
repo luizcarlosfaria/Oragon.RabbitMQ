@@ -20,6 +20,7 @@ app.MapQueue(
             IServiceProvider services,
             CancellationToken cancellationToken) =>
         {
+            TimeSpan shutdownBudget = TimeSpan.FromSeconds(30);
             var gate = services.GetService<IAmqpConcurrencyGate>();
             IAmqpConcurrencyLease lease = null;
 
@@ -28,7 +29,10 @@ app.MapQueue(
                 lease = await gate.TryAcquireAsync(
                     new AmqpConcurrencyGateRequest(
                         Key: $"attention:{attention.Type}:{attention.ChannelId}",
-                        LeaseTime: TimeSpan.FromMinutes(2),
+                        // Lease TTL = MaxDuration + ShutdownBudget (MaxCycleDuration) + safety slack,
+                        // so it outlives the channel close that returns unacked deliveries
+                        // (add the heartbeat timeout if an abandoned close must be covered).
+                        LeaseTime: attention.MaxDuration + shutdownBudget + TimeSpan.FromSeconds(15),
                         Metadata: new Dictionary<string, object>
                         {
                             ["channelId"] = attention.ChannelId,
@@ -54,6 +58,7 @@ app.MapQueue(
                         StopAfterInitialQueueLength = attention.StopAfterInitialQueueLength,
                         PrefetchCount = 10,
                         MaxLocalConcurrency = 4,
+                        ShutdownBudget = shutdownBudget,
                         Metadata = new Dictionary<string, object>
                         {
                             ["attentionId"] = attention.AttentionId,
@@ -79,8 +84,15 @@ app.MapQueue(
                     },
                     cancellationToken);
 
-                return result.Status == DynamicQueueConsumeStatus.Faulted
-                    ? AmqpResults.Nack(false)
+                if (result.Status == DynamicQueueConsumeStatus.Faulted)
+                {
+                    return AmqpResults.Nack(false);
+                }
+
+                // HasPendingWork: the queue may still have work (backlog, deliveries returned by
+                // the channel close, interrupted or deferred cycle). Requeue the attention signal.
+                return result.HasPendingWork
+                    ? AmqpResults.Compose(AmqpResults.RequeueToTail(), AmqpResults.Ack())
                     : AmqpResults.Ack();
             }
         })
@@ -111,7 +123,17 @@ several; the dynamic consumer stops at the first reached rule:
 - `MaxDuration`
 - `IdleTimeout`
 - `StopAfterInitialQueueLength`
-- external cancellation token
+- external cancellation token (a graceful stop request; the status is `Interrupted`)
+
+Stop rules never cancel a handler: the message in progress finishes and is acked.
+The handler token is canceled only when the drain part of `ShutdownBudget` (default 30s) is exhausted;
+the last 20% (at least 1s, at most half) is a reserve for the channel close, which is abandoned in the
+background if the broker does not confirm it. Any channel shutdown (even code 200) interrupts the cycle;
+only a broker 404 is `QueueMissing`. Handlers run inline: do not block before the first `await`, and
+do not keep `Request.Body` after the handler returns (pooled buffer).
+Deliveries received after the stop are left unacknowledged and the channel close
+returns them to the queue (they appear as ready/unacked in the broker, not as nacks).
+`IdleTimeout` is the idle time since the last processed message.
 
 `IAmqpConcurrencyGate` is intentionally generic. The application chooses the key
 format, storage technology, failure policy, and lease semantics.

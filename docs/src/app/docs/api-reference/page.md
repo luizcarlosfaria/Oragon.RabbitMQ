@@ -19,6 +19,8 @@ This page summarizes the main APIs. Use XML docs and source for the complete ref
 | `RequeueToTailOptions` | Controls target queue and copied properties for requeue-to-tail |
 | `AmqpPropertyCopy` | Selects AMQP property groups copied during publish/requeue |
 | `IAmqpDynamicQueueConsumer` | Consumes runtime-selected queues |
+| `DynamicQueueConsumeRequest<T>` | Stop rules, `ShutdownBudget`, and `MaxCycleDuration` (`MaxDuration + ShutdownBudget`, the base for external lease/lock TTLs) |
+| `DynamicQueueConsumeResult` | Outcome of a cycle, including `HasPendingWork` and `InFlightDrainTimedOut` |
 | `AmqpHeaders` | Reads typed AMQP headers |
 | `QueueArguments` | Builds common queue arguments |
 | `QueueArgumentDiagnostics` | Compares expected and actual queue arguments |

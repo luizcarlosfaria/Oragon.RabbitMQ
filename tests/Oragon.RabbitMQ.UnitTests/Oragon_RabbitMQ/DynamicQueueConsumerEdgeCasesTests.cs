@@ -289,7 +289,7 @@ public class DynamicQueueConsumerEdgeCasesTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenMaxMessagesReachedAndSecondDeliveryArrivesWhileFirstInFlight_ShouldNackSecondWithRequeue()
+    public async Task ConsumeAsync_WhenMaxMessagesReachedAndSecondDeliveryArrivesWhileFirstInFlight_ShouldLeaveSecondUnacknowledged()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
@@ -379,14 +379,18 @@ public class DynamicQueueConsumerEdgeCasesTests
         await firstDeliveryTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         // Assert
+        // The rejected delivery is neither counted nor settled individually: the channel close returns it.
         Assert.Equal(DynamicQueueConsumeStatus.MaxMessagesReached, result.Status);
         Assert.Equal(1, result.MessagesReceived);
-        channelMock.Verify(it => it.BasicNackAsync(2, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, result.MessagesAcked);
+        channelMock.Verify(it => it.BasicNackAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        channelMock.Verify(it => it.BasicRejectAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        channelMock.Verify(it => it.BasicAckAsync(2, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         channelMock.Verify(it => it.BasicCancelAsync("consumer-tag", false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenInitialQueueLengthReachedAndSecondDeliveryArrivesWhileFirstInFlight_ShouldNackSecondWithRequeue()
+    public async Task ConsumeAsync_WhenInitialQueueLengthReachedAndSecondDeliveryArrivesWhileFirstInFlight_ShouldLeaveSecondUnacknowledged()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
@@ -478,11 +482,12 @@ public class DynamicQueueConsumerEdgeCasesTests
         // Assert
         Assert.Equal(DynamicQueueConsumeStatus.InitialQueueLengthReached, result.Status);
         Assert.Equal(1, result.MessagesReceived);
-        channelMock.Verify(it => it.BasicNackAsync(2, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        channelMock.Verify(it => it.BasicNackAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        channelMock.Verify(it => it.BasicAckAsync(2, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenDeliveryArrivesAfterCompletionAlreadySet_ShouldNackWithoutInvokingHandler()
+    public async Task ConsumeAsync_WhenDeliveriesArriveAfterLimitWhileFirstInFlight_ShouldNotInvokeHandlerNorSettleThem()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
@@ -560,7 +565,7 @@ public class DynamicQueueConsumerEdgeCasesTests
 
         await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        // Second delivery exhausts the slot and completes the consumption cycle (completion is now set).
+        // Second delivery is rejected by the exhausted limit (it does not request the stop itself).
         await capturedConsumer.HandleBasicDeliverAsync(
             consumerTag: "consumer-tag",
             deliveryTag: 2,
@@ -570,7 +575,7 @@ public class DynamicQueueConsumerEdgeCasesTests
             properties: Mock.Of<IReadOnlyBasicProperties>(),
             body: ReadOnlyMemory<byte>.Empty);
 
-        // Third delivery arrives while the first is still in-flight, but completion is already set.
+        // Third delivery arrives while the first is still in-flight: also rejected.
         await capturedConsumer.HandleBasicDeliverAsync(
             consumerTag: "consumer-tag",
             deliveryTag: 3,
@@ -587,8 +592,8 @@ public class DynamicQueueConsumerEdgeCasesTests
         // Assert
         Assert.Equal(1, handlerInvocations);
         Assert.Equal(1, result.MessagesReceived);
-        channelMock.Verify(it => it.BasicNackAsync(2, false, true, It.IsAny<CancellationToken>()), Times.Once);
-        channelMock.Verify(it => it.BasicNackAsync(3, false, true, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(DynamicQueueConsumeStatus.MaxMessagesReached, result.Status);
+        channelMock.Verify(it => it.BasicNackAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -736,7 +741,7 @@ public class DynamicQueueConsumerEdgeCasesTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenHandlerObservesCallerCancellation_ShouldReturnInterrupted()
+    public async Task ConsumeAsync_WhenCallerTokenIsCanceledWhileHandlerInFlight_ShouldLetHandlerAckAndReturnInterrupted()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
@@ -768,6 +773,8 @@ public class DynamicQueueConsumerEdgeCasesTests
             .ReturnsAsync("consumer-tag");
         _ = channelMock.Setup(it => it.BasicCancelAsync("consumer-tag", false, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
+        _ = channelMock.Setup(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()))
+            .Returns(ValueTask.CompletedTask);
         _ = channelMock.SetupGet(it => it.IsOpen).Returns(true);
         _ = channelMock.Setup(it => it.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
@@ -777,16 +784,19 @@ public class DynamicQueueConsumerEdgeCasesTests
             .ReturnsAsync(channelMock.Object);
 
         TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool handlerTokenCanceled = false;
         DynamicQueueConsumer consumer = new(services, new AmqpContextAccessor());
         DynamicQueueConsumeRequest<string> request = new()
         {
             QueueName = "attention-queue",
             Connection = connectionMock.Object,
-            InFlightDrainTimeout = TimeSpan.FromSeconds(5),
+            ShutdownBudget = TimeSpan.FromSeconds(10),
             OnMessageAsync = async (message, context) =>
             {
                 handlerStarted.SetResult();
-                await Task.Delay(TimeSpan.FromSeconds(5), context.CancellationToken);
+                await releaseHandler.Task.WaitAsync(context.CancellationToken);
+                handlerTokenCanceled = context.CancellationToken.IsCancellationRequested;
                 return AmqpResults.Ack();
             },
         };
@@ -806,12 +816,24 @@ public class DynamicQueueConsumerEdgeCasesTests
             body: ReadOnlyMemory<byte>.Empty);
 
         await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        cts.Cancel();
+        await cts.CancelAsync();
+
+        // The caller's token only requests a graceful stop: the cycle waits for the message in progress.
+        await WaitUntilAsync(() => channelMock.Invocations.Any(invocation => invocation.Method.Name == nameof(IChannel.BasicCancelAsync)));
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.False(consumeTask.IsCompleted);
+
+        releaseHandler.SetResult();
         DynamicQueueConsumeResult result = await consumeTask.WaitAsync(TimeSpan.FromSeconds(5));
         await deliveryTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         // Assert
         Assert.Equal(DynamicQueueConsumeStatus.Interrupted, result.Status);
+        Assert.False(handlerTokenCanceled);
+        Assert.False(result.InFlightDrainTimedOut);
+        Assert.Equal(1, result.MessagesAcked);
+        Assert.True(result.HasPendingWork);
+        channelMock.Verify(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -960,7 +982,7 @@ public class DynamicQueueConsumerEdgeCasesTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenBrokerCancelsConsumer_ShouldReturnInterruptedWithBrokerCanceledFlag()
+    public async Task ConsumeAsync_WhenChannelShutsDownAbnormally_ShouldReturnInterruptedWithoutBrokerCanceledFlag()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
@@ -1016,8 +1038,9 @@ public class DynamicQueueConsumerEdgeCasesTests
         DynamicQueueConsumeResult result = await consumeTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
+        // A channel/connection shutdown is not a consumer cancellation by the broker.
         Assert.Equal(DynamicQueueConsumeStatus.Interrupted, result.Status);
-        Assert.True(result.BrokerCanceledConsumer);
+        Assert.False(result.BrokerCanceledConsumer);
     }
 
     [Fact]
@@ -1148,10 +1171,11 @@ public class DynamicQueueConsumerEdgeCasesTests
     }
 
     [Fact]
-    public async Task ConsumeAsync_WhenInFlightDrainTimesOutAndCloseChannelThrows_ShouldSwallowCleanupException()
+    public async Task ConsumeAsync_WhenShutdownBudgetIsExhaustedAndCloseChannelThrows_ShouldSwallowCloseException()
     {
         // Arrange
         AsyncEventingBasicConsumer capturedConsumer = null;
+        Task deliveryTask = null;
         Mock<IAmqpSerializer> serializerMock = new Mock<IAmqpSerializer>();
         _ = serializerMock.Setup(it => it.Deserialize<string>(It.IsAny<BasicDeliverEventArgs>())).Returns("message");
 
@@ -1176,14 +1200,29 @@ public class DynamicQueueConsumerEdgeCasesTests
             .Callback<string, bool, string, bool, bool, IDictionary<string, object>, IAsyncBasicConsumer, CancellationToken>((_, _, _, _, _, _, consumer, _) =>
             {
                 capturedConsumer = Assert.IsType<AsyncEventingBasicConsumer>(consumer);
+
+                // Delivered before BasicConsumeAsync returns: the message is already in flight when the
+                // MaxDuration timer is armed, so a starved thread pool cannot end the cycle before the delivery.
+                deliveryTask = capturedConsumer.HandleBasicDeliverAsync(
+                    consumerTag: "consumer-tag",
+                    deliveryTag: 1,
+                    redelivered: false,
+                    exchange: string.Empty,
+                    routingKey: "attention-queue",
+                    properties: Mock.Of<IReadOnlyBasicProperties>(),
+                    body: ReadOnlyMemory<byte>.Empty,
+                    cancellationToken: CancellationToken.None);
             })
             .ReturnsAsync("consumer-tag");
         _ = channelMock.Setup(it => it.BasicCancelAsync("consumer-tag", false, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        _ = channelMock.SetupGet(it => it.IsOpen).Returns(true);
+        // Like the real channel: the close attempt sets the close reason (IsOpen false) before failing.
+        bool closeAttempted = false;
+        _ = channelMock.SetupGet(it => it.IsOpen).Returns(() => !closeAttempted);
         _ = channelMock.Setup(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()))
             .Returns(ValueTask.CompletedTask);
         _ = channelMock.Setup(it => it.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback(() => closeAttempted = true)
             .ThrowsAsync(new InvalidOperationException("close failed"));
 
         Mock<IConnection> connectionMock = new Mock<IConnection>();
@@ -1198,7 +1237,7 @@ public class DynamicQueueConsumerEdgeCasesTests
             QueueName = "attention-queue",
             Connection = connectionMock.Object,
             MaxDuration = TimeSpan.FromMilliseconds(20),
-            InFlightDrainTimeout = TimeSpan.FromMilliseconds(20),
+            ShutdownBudget = TimeSpan.FromMilliseconds(50),
             OnMessageAsync = async (message, context) =>
             {
                 handlerStarted.SetResult();
@@ -1210,27 +1249,19 @@ public class DynamicQueueConsumerEdgeCasesTests
         // Act
         Task<DynamicQueueConsumeResult> consumeTask = consumer.ConsumeAsync(request, CancellationToken.None);
         await WaitUntilAsync(() => capturedConsumer != null);
-        Task deliveryTask = capturedConsumer.HandleBasicDeliverAsync(
-            consumerTag: "consumer-tag",
-            deliveryTag: 1,
-            redelivered: false,
-            exchange: string.Empty,
-            routingKey: "attention-queue",
-            properties: Mock.Of<IReadOnlyBasicProperties>(),
-            body: ReadOnlyMemory<byte>.Empty);
 
-        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        DynamicQueueConsumeResult result = await consumeTask.WaitAsync(TimeSpan.FromSeconds(2));
+        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        DynamicQueueConsumeResult result = await consumeTask.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Assert: drain timed out, channel not closed yet because in-flight work is still pending.
+        // Assert: drain timed out, the channel close was attempted anyway (while the handler is still stuck)
+        // and its failure was swallowed.
         Assert.True(result.InFlightDrainTimedOut);
+        Assert.Null(result.Exception);
+        channelMock.Verify(it => it.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
+        channelMock.Verify(it => it.Dispose(), Times.Once);
 
         releaseHandler.SetResult();
-        await deliveryTask.WaitAsync(TimeSpan.FromSeconds(2));
-        await WaitUntilAsync(() => channelMock.Invocations.Any(invocation => invocation.Method.Name == nameof(IChannel.CloseAsync)));
-
-        // The best-effort cleanup after a timed-out drain must swallow the CloseAsync failure.
-        channelMock.Verify(it => it.CloseAsync(It.IsAny<ushort>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
+        await deliveryTask.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     private static Mock<IChannel> CreateChannelMock(string queueName, uint messageCount)

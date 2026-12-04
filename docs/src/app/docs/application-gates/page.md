@@ -53,6 +53,10 @@ BeforeStartAsync = async (context, cancellationToken) =>
 };
 ```
 
+For a lease or lock that protects a dynamic queue, use `DynamicQueueConsumeRequest<T>.MaxCycleDuration` (`MaxDuration + ShutdownBudget`) plus a safety slack as the TTL. The lease must stay valid until the channel close has returned the unacknowledged deliveries; otherwise another worker may start consuming while older messages are still unacknowledged and per-queue ordering is lost. Release the lease in `AfterStopAsync`, which runs exactly once, after the channel close has been confirmed or abandoned.
+
+The guarantee is that `ConsumeAsync` returns, without counting `AfterStopAsync`, within `max(MaxDuration, setup) + ShutdownBudget`; `MaxCycleDuration` assumes the setup (connection, channel, passive declare, `BeforeStartAsync`, `basic.consume`) fits inside `MaxDuration`, and a longer setup is added on top. When the broker does not confirm the close within the budget (unresponsive broker or network), the close is abandoned and the broker only returns the deliveries when it processes the close or detects the lost connection. If the lease must also cover that case, add the heartbeat timeout to the slack: TTL = `MaxCycleDuration` + slack + heartbeat timeout.
+
 The key is always supplied by the application. A key like `attention:{type}:{channelId}` is only a convention used by the application, not a naming rule from Oragon.RabbitMQ.
 
 ## What the library does not do

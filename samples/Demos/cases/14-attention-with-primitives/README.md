@@ -70,7 +70,8 @@ Library responsibilities shown:
 - `MapQueue` consumes the aggregated attention queue.
 - `IAmqpDynamicQueueConsumer` consumes a runtime-selected work queue for a bounded window.
 - `RequeueToTail` republishes an attention message after the current one when more work remains.
-- `WithGracefulShutdown` cancels handler tokens and drains in-flight attention messages.
+- `WithGracefulShutdown` cancels handler tokens and drains in-flight attention messages; `StopAsync` waits for the admitted handlers up to `DrainTimeout`.
+- The dynamic window ends with a graceful stop: the message in progress is acked, deliveries received after the stop stay unacked and are returned by the channel close (unacked, not nack), and `ShutdownBudget` bounds the whole shutdown (drain plus a close reserve for the channel close; an unconfirmed close is abandoned in the background).
 - Hooks expose `IServiceProvider` and metadata without choosing a storage technology.
 
 Application responsibilities shown:

@@ -4,7 +4,10 @@
 >
 > As primitivas descritas neste roadmap existem no código: `WithGracefulShutdown`, `WhenResultExecutionFail`, bindings estáveis (`AmqpHeaders`, `[FromAmqpHeader]` tipado), `AmqpResults.RequeueToTail`, publish com publisher confirms nos results, `IAmqpDynamicQueueConsumer`, `IAmqpConcurrencyGate` (contrato), `AmqpRetryPolicy.ByDeliveryCount` e `QueueArguments`/`QueueArgumentDiagnostics`. Divergências do contrato final em relação ao corpo deste documento:
 >
-> - `DynamicQueueConsumeRequest<T>` ganhou `Metadata` (`IReadOnlyDictionary<string, object>`) e `InFlightDrainTimeout`, e `OnMessageAsync` usa `Func<T, IAmqpContext, Task<IAmqpResult>>`; os tipos `DynamicQueueMessageContext`/`DynamicQueueMessageResult` não existem.
+> - `DynamicQueueConsumeRequest<T>` ganhou `Metadata` (`IReadOnlyDictionary<string, object>`) e `ShutdownBudget` (que na 1.10.0-alpha chamava-se `InFlightDrainTimeout`, removido), e `OnMessageAsync` usa `Func<T, IAmqpContext, Task<IAmqpResult>>`; os tipos `DynamicQueueMessageContext`/`DynamicQueueMessageResult` não existem.
+> - Modelo de shutdown do consumer dinâmico (mudanças após a 1.10.0-alpha, ver CHANGELOG): `ShutdownBudget` (default 30s, > 0) é um orçamento único dividido em drain (orçamento menos a reserva de close) e close (reserva de 20%, no mínimo 1s e no máximo metade; um close não confirmado no prazo é abandonado em background); `DynamicQueueConsumeRequest<T>.MaxCycleDuration` (`MaxDuration + ShutdownBudget`) é a base para o TTL de lease/lock de gates externos; `DynamicQueueConsumeResult.HasPendingWork` substitui o conceito de `NeedMoreAttention`. O token passado ao `ConsumeAsync` é um pedido de parada graciosa (status `Interrupted`); regras de parada não cancelam o handler, cujo token só é cancelado quando o `ShutdownBudget` estoura. `IdleTimeout` é o tempo ocioso desde a última mensagem processada. Entregas recebidas após a parada ficam sem ack (sem `BasicNack` individual) e o fechamento do canal as devolve em massa. Com drain estourado o canal é fechado mesmo assim (ack tardio falha, at-least-once). `RemainingReadyCount` é contado depois do close, em canal novo. `BrokerCanceledConsumer` só é `true` quando o broker cancela o consumer. O canal padrão usa `consumerDispatchConcurrency = MaxLocalConcurrency`. O prefetch efetivo é limitado a `[1, MaxMessages]`. `AfterStopAsync` roda exatamente uma vez, após o close do canal (confirmado ou abandonado), sempre com `CancellationToken.None`, inclusive quando a conexão ou o canal não puderam ser obtidos (o resultado é `Faulted`/`Interrupted`, sem exceção). Qualquer shutdown do canal, inclusive com código 200, interrompe o ciclo (`Interrupted`); só 404 é `QueueMissing`, e os demais erros (por exemplo 403) são `Faulted` com `HasPendingWork` `true`. A garantia de `MaxCycleDuration`: `ConsumeAsync` retorna, sem contar `AfterStopAsync`, em até `max(MaxDuration, setup) + ShutdownBudget`; para TTL de lease, some a folga do heartbeat se o close abandonado precisar ser coberto. O handler roda inline (um handler que bloqueia antes do primeiro `await` não pode ser abandonado) e `Request.Body` é um buffer pooled válido só até o fim do processamento.
+>
+> - Modelo de shutdown do `MapQueue` (`QueueConsumer`, mudanças da 1.10): `StopAsync` sempre espera os handlers já admitidos, até o orçamento (`DrainTimeout`, ou 30s por padrão) ou o timeout do host, porque o container de DI descarta a conexão e os singletons antes do `ConsumerServer`; `DisposeAsync` só cancela o token do handler, cancela o abort e fecha o canal. Handler e liquidação usam tokens separados (a liquidação usa só o token do orçamento: um handler que termina no prazo dá ack, mesmo durante o dispose); estourado o orçamento nada é liquidado (nenhuma failure policy roda, `Forward`/`Reply` não publicam) e a mensagem volta à fila no close. O `basic.cancel` é enviado mesmo com o token do host cancelado. `CancelContextTokenOnStop` fecha a admissão imediatamente (desliga o drain exato do buffer). O close do canal é limitado por uma reserva de 20% do orçamento (mín. 1s, máx. metade), somada ao `DrainTimeout`; close não confirmado é abandonado em background (log 22). Um `QueueConsumer` não reinicia após o stop. Handlers async começam inline na thread do dispatcher e síncronos vão ao thread pool; um handler async que bloqueia antes do primeiro `await` não pode ser abandonado e pode congelar a conexão no shutdown.
 > - O gate usa `TryAcquireAsync(AmqpConcurrencyGateRequest, CancellationToken)` com o record `AmqpConcurrencyGateRequest(Key, LeaseTime, Metadata)`.
 > - Garantia de publish nos results: recebimento pelo broker via publisher confirms em canal dedicado. Verificação de roteamento via `mandatory`/`basic.return` não faz parte do contrato — fila de destino ausente não é falha do publish; menções a `mandatory`/unrouted no corpo deste documento estão superadas.
 > - Default de `WhenResultExecutionFail`: `Nack(requeue: false)`.
@@ -678,7 +681,8 @@ public sealed class DynamicQueueConsumeRequest<T>
     public TimeSpan? IdleTimeout { get; init; }
     public bool StopAfterInitialQueueLength { get; init; }
     public ushort MaxLocalConcurrency { get; init; } = 1;
-    public TimeSpan InFlightDrainTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ShutdownBudget { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan? MaxCycleDuration => MaxDuration + ShutdownBudget;
     public IReadOnlyDictionary<string, object> Metadata { get; init; }
     public Func<DynamicQueueStartContext, CancellationToken, ValueTask<DynamicQueueStartDecision>> BeforeStartAsync { get; init; }
     public Func<DynamicQueueStopContext, CancellationToken, ValueTask> AfterStopAsync { get; init; }
@@ -762,6 +766,7 @@ public sealed record DynamicQueueConsumeResult
     public TimeSpan Elapsed { get; init; }
     public bool BrokerCanceledConsumer { get; init; }
     public bool InFlightDrainTimedOut { get; init; }
+    public bool HasPendingWork { get; }
     public Exception? Exception { get; init; }
 }
 ```
@@ -787,9 +792,9 @@ Regras de parada:
 
 - `MaxMessages`: encerra depois de processar N mensagens com decisao terminal para cada mensagem recebida.
 - `MaxDuration`: encerra depois de X tempo total desde o inicio do ciclo de consumo.
-- `IdleTimeout`: encerra quando o consumer fica sem receber novas entregas por X tempo. A implementacao deve documentar se o tempo e contado desde a ultima entrega recebida ou desde a ultima finalizacao de mensagem; a recomendacao e nao disparar idle enquanto houver in-flight local.
+- `IdleTimeout`: encerra quando o consumer fica ocioso por X tempo desde a última mensagem processada. O tempo conta do fim do processamento (handler + liquidação), não corre enquanto houver mensagem em andamento e, antes da primeira mensagem, conta a partir do `BasicConsume`.
 - `StopAfterInitialQueueLength`: encerra depois de processar a quantidade de mensagens ready informada pelo passive declare inicial. Esse numero e um snapshot de mensagens ready no inicio, nao inclui unacked e pode mudar com producers concorrentes. Se o snapshot inicial for zero, o status final deve ser `Empty`.
-- `CancellationToken`: sempre pode interromper o consumo por shutdown ou decisao externa.
+- `CancellationToken`: pedido de parada graciosa por shutdown ou decisão externa; para de aceitar mensagens, a mensagem em processamento termina e dá ack, e o status final é `Interrupted`.
 
 As regras devem ser combinaveis. Nenhuma regra especifica e obrigatoria, mas a request deve ter ao menos um mecanismo de parada efetivo: `MaxMessages`, `MaxDuration`, `IdleTimeout`, `StopAfterInitialQueueLength` ou um `CancellationToken` que possa ser cancelado pelo chamador. Se nenhuma regra de parada for configurada e o token nao puder ser cancelado, a library deve rejeitar a configuracao com erro de validacao.
 
@@ -799,10 +804,14 @@ deve combinar com `IdleTimeout`, `MaxDuration` ou `StopAfterInitialQueueLength`.
 Esse detalhe existe justamente para que o tempo ocioso seja uma decisao
 explicita, nao um timeout escondido.
 
-O `CancellationToken` entregue em `DynamicQueueMessageContext` deve ser cancelado
-quando o token externo for cancelado ou quando uma regra interna de parada
-encerrar o ciclo. Assim, handlers cooperativos conseguem sair de chamadas longas
-quando `MaxDuration`, shutdown ou outra decisao de parada for atingida.
+O `CancellationToken` do handler (`IAmqpContext.CancellationToken`) NÃO é cancelado
+pelas regras de parada (`MaxMessages`, `MaxDuration`, `IdleTimeout`,
+`StopAfterInitialQueueLength`, token externo): a mensagem em processamento
+termina e dá ack. Ele só é cancelado quando o `ShutdownBudget` estoura. Nesse caso
+o canal é fechado mesmo assim, o broker devolve as mensagens não confirmadas
+preservando a ordem, o ack tardio do handler travado falha e a mensagem é
+reentregue (at-least-once). Entregas recebidas depois da parada não recebem
+`BasicNack` individual: ficam sem ack e o fechamento do canal as devolve em massa.
 
 O consumer dinamico fecha o canal criado para o ciclo. Conexoes recebidas via
 `Connection`, `ConnectionFactory`, contexto AMQP atual ou DI continuam sendo da
