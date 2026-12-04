@@ -14,7 +14,7 @@ description: Procedure for Microsoft.CodeAnalysis.PublicApiAnalyzers in Oragon.R
 - **Nova API** → adicionar linha em `Unshipped.txt` com a assinatura completa, incluindo anotações de nullability (`?`, `!`). Ex.: `Oragon.RabbitMQ.Consumer.ConsumerDescriptor.WithPrefetch(ushort prefetch) -> Oragon.RabbitMQ.Consumer.ConsumerDescriptor!`
 - **Remoção de API** → linha com prefixo `*REMOVED*` em `Unshipped.txt`.
 - **Interfaces geradas pelo AutomaticInterface** (`[GenerateAutomaticInterface]`) também contam na superfície pública — mudar a classe muda a interface gerada.
-- **Multi-target net8/9/10**: a assinatura precisa valer nos 3 TFMs; APIs condicionais por TFM exigem entradas condicionais.
+- **Multi-target net9/10** (ver `Global.Build.props`): a assinatura precisa valer em todos os TFMs; APIs condicionais por TFM exigem entradas condicionais.
 - `Shipped.txt` só é alterado no release (promoção Unshipped→Shipped — ver skill `release-pack`).
 
 ## Erros do analyzer

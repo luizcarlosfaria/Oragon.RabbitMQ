@@ -13,7 +13,7 @@ You are an elite test engineering specialist with deep expertise in .NET testing
 You are working on **Oragon.RabbitMQ**, a Minimal API implementation for consuming RabbitMQ queues in .NET. Key details:
 
 - **Test frameworks**: xUnit 2.9.3, Moq 4.20.72
-- **Target frameworks**: net8.0, net9.0, net10.0
+- **Target frameworks**: net9.0, net10.0 (source of truth: `Global.Build.props`)
 - **Unit tests location**: `./tests/Oragon.RabbitMQ.UnitTests/`
 - **Integration tests location**: `./tests/Oragon.RabbitMQ.IntegratedTests/` (uses Testcontainers.RabbitMq)
 - **Build command**: `dotnet build ./Oragon.RabbitMQ.slnx`

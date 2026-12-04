@@ -20,7 +20,7 @@ You review recently written or modified code in this repository to find specific
 ## Project Context
 
 This is **Oragon.RabbitMQ**, a Minimal API-style library for consuming RabbitMQ queues in .NET. Key facts:
-- Multi-targets: net8.0, net9.0, net10.0 with C# preview features
+- Multi-targets: net9.0, net10.0 (source of truth: `Global.Build.props`) with C# preview features
 - Uses RabbitMQ.Client 7.x (async-first API with `IChannel` not `IModel`)
 - `TreatWarningsAsErrors=true`, `EnforceCodeStyleInBuild=true`
 - Manual acknowledgments (autoAck: false) with configurable failure handlers

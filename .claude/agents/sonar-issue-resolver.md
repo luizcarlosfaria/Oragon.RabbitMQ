@@ -57,7 +57,7 @@ After fixes are applied:
 ## Project-Specific Context
 
 - **Solution file**: `Oragon.RabbitMQ.slnx` (XML format)
-- **Target frameworks**: net8.0, net9.0, net10.0
+- **Target frameworks**: net9.0, net10.0 (source of truth: `Global.Build.props`)
 - **Language**: C# preview with nullable enabled (disabled in test projects)
 - **Key suppression**: `NoWarn CS1574;CS1580` for AutomaticInterface source generator cref bug
 - **Architecture**: Consumer pipeline (ConsumerServer → ConsumerDescriptor → QueueConsumer → Dispatcher) with extension points (ArgumentBinders, ResultHandlers, AMQP Results)

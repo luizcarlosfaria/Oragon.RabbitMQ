@@ -23,7 +23,7 @@ curl -s "https://sonarcloud.io/api/qualitygates/project_status?projectKey=Oragon
 
 | Categoria | Rota |
 |---|---|
-| Code smells triviais (S1481, S1135, S1066, naming) e Minor | Lote único → agente `sonar-issue-resolver` (Sonnet) |
+| Code smells triviais (S1481, S1135, S1066, naming) e Minor | Lote único → agente `sonar-issue-resolver` |
 | Bugs / Vulnerabilities fora de `Consumer/` | `sonar-issue-resolver`, um a um |
 | Qualquer issue em `src/Oragon.RabbitMQ/Consumer/` envolvendo Interlocked / SemaphoreSlim / CTS / shutdown | Agente `concurrency-specialist` |
 | Falso positivo do source generator AutomaticInterface | Suprimir com justificativa em comentário |

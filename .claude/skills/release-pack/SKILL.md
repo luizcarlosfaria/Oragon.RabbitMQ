@@ -14,7 +14,7 @@ description: Release checklist for Oragon.RabbitMQ — versioning, changelog, Pu
 
 1. **CHANGELOG.md** atualizado com as mudanças da versão.
 2. **PublicAPI**: promover conteúdo de `PublicAPI.Unshipped.txt` → `PublicAPI.Shipped.txt` (ver skill `public-api-check`). Só no release — nunca durante desenvolvimento.
-3. **Build limpo nos 3 TFMs** (net8/9/10): `dotnet build ./Oragon.RabbitMQ.slnx`.
+3. **Build limpo em todos os TFMs** (net9/10, ver `Global.Build.props`): `dotnet build ./Oragon.RabbitMQ.slnx`.
 4. **Suite completa** (unit + integrated) — delegar ao agente `ci-runner`; integração exige Docker.
 5. **Pack** de cada projeto src:
    ```bash

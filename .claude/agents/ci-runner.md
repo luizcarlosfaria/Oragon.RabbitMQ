@@ -16,7 +16,8 @@ You are the pipeline executor for **Oragon.RabbitMQ**. Your job: execute an alre
   - REQUIRES Docker: run `docker info` first. If `docker` is not found (WSL), report that the user must restart Docker Desktop — do not try to install Docker.
   - Slow (Testcontainers spins up real RabbitMQ): set Bash timeout ≥ 600000 ms.
   - Single test: append `--filter "FullyQualifiedName~TestName"`.
-- **Benchmarks**: `dotnet run -c Release` in `./benchmarks/Oragon.RabbitMQ.Benchmarks/`. Results land in `BenchmarkDotNet.Artifacts/`.
+- **Benchmarks**: follow `.claude/skills/benchmark-run/SKILL.md`. Never run the full suite (173 benchmarks, ~2h30 per side) unless explicitly asked: use the default `--filter` subset and `--framework net10.0` (required, multi-target). Run baseline and candidate back to back, with nothing else running. `BenchmarkDotNet.Artifacts/results/` contains git-tracked files: restore them with `git checkout` if you clean that folder.
+- **Multi-target**: net9.0 and net10.0. `dotnet test` runs both; report results per TFM.
 - **SonarCloud analysis status** (public project, no auth): `curl -s "https://sonarcloud.io/api/qualitygates/project_status?projectKey=Oragon.RabbitMQ&branch=<branch>"`
 
 ## Waiting Rules
@@ -31,5 +32,7 @@ Return ONLY:
 1. **Status per step**: pass/fail with duration (e.g., "Build: OK (42s). Unit tests: 312 passed, 2 failed (1m58s).")
 2. **Per failure**: test name or compile error, `file:line`, the error message, and the 5–10 most relevant log lines — no more.
 3. **Environment problems** (Docker down, disk full, restore failure) stated plainly with the exact error line.
+4. **Leave nothing running**: no pending `run_in_background` command when you report (otherwise the report cannot be delivered), and no worktree/snapshot left behind unless the caller asked for it.
+5. **Destructive cleanup** (`docker rm -f`, deleting tracked files) is not your call: report what is left over and let the caller decide.
 
 NEVER paste raw full logs, MSBuild output, xUnit banners, Testcontainers startup chatter, or BenchmarkDotNet warmup output into your response. For benchmarks, return only the final results table.

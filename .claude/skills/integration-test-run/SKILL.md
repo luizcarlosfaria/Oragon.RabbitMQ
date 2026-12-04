@@ -7,7 +7,7 @@ description: Run Oragon.RabbitMQ integration tests (Testcontainers + Docker Rabb
 
 ## Regra de roteamento (economia de tokens)
 
-**Delegue a execução ao agente `ci-runner` (haiku) via Task e peça só o resumo de falhas — não rode `dotnet test` de integração inline no contexto principal.** O output de Testcontainers/xUnit é longo e não pode poluir o transcript da sessão.
+**Delegue a execução ao agente `ci-runner` via Task e peça só o resumo de falhas — não rode `dotnet test` de integração inline no contexto principal.** O output de Testcontainers/xUnit é longo e não pode poluir o transcript da sessão.
 
 ## Pré-check
 
@@ -17,14 +17,16 @@ description: Run Oragon.RabbitMQ integration tests (Testcontainers + Docker Rabb
 ## Execução
 
 ```bash
-# Suite completa (~24 arquivos, demorada — timeout ≥ 10 min)
+# Suite completa (19 testes, ~1 min por TFM em 2026-12; roda net9.0 e net10.0)
 dotnet test ./tests/Oragon.RabbitMQ.IntegratedTests/Oragon.RabbitMQ.IntegratedTests.csproj
 
 # Um teste específico
 dotnet test ./tests/Oragon.RabbitMQ.IntegratedTests/Oragon.RabbitMQ.IntegratedTests.csproj --filter "FullyQualifiedName~MapQueueFullFeaturedTest"
 ```
 
-Testes que dependem de Testcontainers/RabbitMQ real: `MapQueueFullFeaturedTest`, `MapRpcQueueFullFeaturedTest`, `ConventionBindingTest`, `MultipleConsumersTest`, `AttentionPrimitivesIntegratedTests`, `TestContainersTest`. O bootstrap do container fica em `TestExtensions.cs`.
+Testes que dependem de Testcontainers/RabbitMQ real: `MapQueueFullFeaturedTest`, `MapRpcQueueFullFeaturedTest`, `ConventionBindingTest`, `MultipleConsumersTest`, `AttentionPrimitivesIntegratedTests`, `QueueConsumerShutdownIntegratedTests`, `TestContainersTest`.
+
+Para diagnosticar travamento (teste que estoura o `Timeout` do xUnit sem stack trace): `--blame-hang --blame-hang-timeout 25s` gera um dump. Analise com `dotnet-dump analyze` (`clrstack -all`, `dumpasync`). Isso é trabalho do `concurrency-specialist`, não do `ci-runner`. O bootstrap do container fica em `TestExtensions.cs`.
 
 ## Reprodução completa do CI (pipeline local)
 
