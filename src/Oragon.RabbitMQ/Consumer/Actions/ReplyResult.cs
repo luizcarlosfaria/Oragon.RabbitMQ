@@ -42,7 +42,11 @@ public class ReplyResult<T> : IAmqpResult
 
         // Create a dedicated channel for reply to avoid race conditions
         // when the consumer channel is used concurrently
-        using IChannel replyChannel = await context.Connection.CreateChannelAsync().ConfigureAwait(true);
+        using IChannel replyChannel = await context.Connection.CreateChannelAsync(
+            new CreateChannelOptions(
+                publisherConfirmationsEnabled: true,
+                publisherConfirmationTrackingEnabled: true),
+            context.CancellationToken).ConfigureAwait(true);
 
         try
         {
@@ -53,16 +57,32 @@ public class ReplyResult<T> : IAmqpResult
                 CorrelationId = context.Request.BasicProperties.MessageId ?? context.Request.BasicProperties.CorrelationId,
             };
 
+            // mandatory: false — the delivery guarantee is broker receipt (publisher confirms);
+            // routing to the replyTo queue is the requester's responsibility.
             await replyChannel.BasicPublishAsync(
                 exchange: string.Empty,
                 routingKey: replyTo,
-                mandatory: true,
+                mandatory: false,
                 basicProperties: replyBasicProperties,
-                body: context.Serializer.Serialize(replyBasicProperties, this.objectToReply)).ConfigureAwait(true);
+                body: context.Serializer.Serialize(replyBasicProperties, this.objectToReply),
+                cancellationToken: context.CancellationToken).ConfigureAwait(true);
         }
         finally
         {
-            await replyChannel.CloseAsync().ConfigureAwait(true);
+            try
+            {
+                await replyChannel.CloseAsync(cancellationToken: CancellationToken.None).ConfigureAwait(true);
+            }
+            finally
+            {
+                // CloseAsync completes when this channel's dispatcher worker task completes, which runs its continuations
+                // INLINE on the worker's thread, possibly ahead of the connection reader loop (which awaits the same task
+                // while processing channel.close-ok). Continuing inline hands that thread to the rest of the consumer
+                // pipeline and the next handler; a synchronous wait there that needs the reader loop deadlocks the
+                // connection. ForceYielding only yields on an already-completed task (on a pending task the async builder
+                // still runs the continuation inline), hence the explicit yield instead of ConfigureAwait on CloseAsync.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            }
         }
     }
 }

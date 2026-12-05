@@ -37,7 +37,7 @@ public class ConsumerDescriptorTests
     public void Constructor_ShouldSetDefaultValues()
     {
         // Arrange & Act
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Assert
         Assert.Equal("test-queue", descriptor.QueueName);
@@ -48,9 +48,11 @@ public class ConsumerDescriptorTests
         Assert.NotNull(descriptor.ChannelFactory);
         Assert.NotNull(descriptor.ResultForSerializationFailure);
         Assert.NotNull(descriptor.ResultForProcessFailure);
+        Assert.NotNull(descriptor.ResultForResultExecutionFailure);
         Assert.Null(descriptor.ConsumerTag);
         Assert.False(descriptor.Exclusive);
         Assert.Null(descriptor.TopologyInitializer);
+        Assert.Null(descriptor.GracefulShutdownOptions);
     }
 
     [Fact]
@@ -58,7 +60,7 @@ public class ConsumerDescriptorTests
     public void Constructor_DefaultSerializationFailure_ShouldReturnReject()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         var contextMock = new Mock<IAmqpContext>();
 
         // Act
@@ -73,7 +75,7 @@ public class ConsumerDescriptorTests
     public void Constructor_DefaultProcessFailure_ShouldReturnNack()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         var contextMock = new Mock<IAmqpContext>();
 
         // Act
@@ -81,6 +83,22 @@ public class ConsumerDescriptorTests
 
         // Assert
         _ = Assert.IsType<NackResult>(result);
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2201:Do not raise reserved exception types", Justification = "<Pending>")]
+    public void Constructor_DefaultResultExecutionFailure_ShouldNackWithoutRequeue()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        var contextMock = new Mock<IAmqpContext>();
+
+        // Act
+        IAmqpResult result = descriptor.ResultForResultExecutionFailure(contextMock.Object, new Exception("test"));
+
+        // Assert
+        NackResult nackResult = Assert.IsType<NackResult>(result);
+        Assert.False(nackResult.Requeue);
     }
 
     #endregion
@@ -95,7 +113,7 @@ public class ConsumerDescriptorTests
     public void WithPrefetch_ValidValues_ShouldSetPrefetchCount(ushort prefetchCount)
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act
         _ = descriptor.WithPrefetch(prefetchCount);
@@ -108,7 +126,7 @@ public class ConsumerDescriptorTests
     public void WithPrefetch_Zero_ShouldThrowArgumentOutOfRangeException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => descriptor.WithPrefetch(0));
@@ -125,7 +143,7 @@ public class ConsumerDescriptorTests
     public void WithDispatchConcurrency_ValidValues_ShouldSetConcurrency(ushort concurrency)
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act
         _ = descriptor.WithDispatchConcurrency(concurrency);
@@ -138,7 +156,7 @@ public class ConsumerDescriptorTests
     public void WithDispatchConcurrency_Zero_ShouldThrowArgumentOutOfRangeException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => descriptor.WithDispatchConcurrency(0));
@@ -152,7 +170,7 @@ public class ConsumerDescriptorTests
     public void WithConsumerTag_ValidTag_ShouldSetConsumerTag()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act
         _ = descriptor.WithConsumerTag("my-consumer-tag");
@@ -165,7 +183,7 @@ public class ConsumerDescriptorTests
     public void WithConsumerTag_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithConsumerTag(null));
@@ -175,7 +193,7 @@ public class ConsumerDescriptorTests
     public void WithConsumerTag_Empty_ShouldThrowArgumentException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert - ThrowIfNullOrWhiteSpace throws ArgumentException for empty strings
         _ = Assert.ThrowsAny<ArgumentException>(() => descriptor.WithConsumerTag(""));
@@ -185,7 +203,7 @@ public class ConsumerDescriptorTests
     public void WithConsumerTag_Whitespace_ShouldThrowArgumentException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert - ThrowIfNullOrWhiteSpace throws ArgumentException for whitespace strings
         _ = Assert.ThrowsAny<ArgumentException>(() => descriptor.WithConsumerTag("   "));
@@ -199,7 +217,7 @@ public class ConsumerDescriptorTests
     public void WithExclusive_Default_ShouldSetExclusiveTrue()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act
         _ = descriptor.WithExclusive();
@@ -212,7 +230,7 @@ public class ConsumerDescriptorTests
     public void WithExclusive_False_ShouldSetExclusiveFalse()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act
         _ = descriptor.WithExclusive(false);
@@ -229,7 +247,7 @@ public class ConsumerDescriptorTests
     public void WithConnection_ValidFactory_ShouldSetConnectionFactory()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         Func<IServiceProvider, CancellationToken, Task<IConnection>> factory = (sp, ct) => Task.FromResult(Mock.Of<IConnection>());
 
         // Act
@@ -243,7 +261,7 @@ public class ConsumerDescriptorTests
     public void WithConnection_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithConnection(null));
@@ -257,7 +275,7 @@ public class ConsumerDescriptorTests
     public void WithSerializer_ValidFactory_ShouldSetSerializerFactory()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         Func<IServiceProvider, IAmqpSerializer> factory = (sp) => Mock.Of<IAmqpSerializer>();
 
         // Act
@@ -271,7 +289,7 @@ public class ConsumerDescriptorTests
     public void WithSerializer_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithSerializer(null));
@@ -282,27 +300,53 @@ public class ConsumerDescriptorTests
     #region WithChannel
 
     [Fact]
-    public void WithChannel_ValidFactory_ShouldSetChannelFactory()
+    public async Task WithChannel_ValidFactory_ShouldSetChannelFactory()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
-        Func<IConnection, CancellationToken, Task<IChannel>> factory = (conn, ct) => Task.FromResult(Mock.Of<IChannel>());
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        IConnection expectedConnection = Mock.Of<IConnection>();
+        IChannel expectedChannel = Mock.Of<IChannel>();
+        var wasCalled = false;
+        Func<IConnection, CancellationToken, Task<IChannel>> factory = (conn, ct) =>
+        {
+            wasCalled = ReferenceEquals(expectedConnection, conn);
+            return Task.FromResult(expectedChannel);
+        };
+
+        // Act
+        _ = descriptor.WithChannel(factory);
+        IChannel actualChannel = await descriptor.ChannelFactory(
+            Mock.Of<IServiceProvider>(),
+            expectedConnection,
+            CancellationToken.None);
+
+        // Assert
+        Assert.True(wasCalled);
+        Assert.Same(expectedChannel, actualChannel);
+    }
+
+    [Fact]
+    public void WithChannel_ServiceProviderFactory_ShouldSetChannelFactory()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        Func<IServiceProvider, IConnection, CancellationToken, Task<IChannel>> factory = (sp, conn, ct) => Task.FromResult(Mock.Of<IChannel>());
 
         // Act
         _ = descriptor.WithChannel(factory);
 
         // Assert
-        Assert.Equal(factory, descriptor.ChannelFactory);
+        Assert.Same(factory, descriptor.ChannelFactory);
     }
 
     [Fact]
     public void WithChannel_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
-        _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithChannel(null));
+        _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithChannel((Func<IConnection, CancellationToken, Task<IChannel>>)null));
     }
 
     #endregion
@@ -310,27 +354,51 @@ public class ConsumerDescriptorTests
     #region WithTopology
 
     [Fact]
-    public void WithTopology_ValidInitializer_ShouldSetTopologyInitializer()
+    public async Task WithTopology_ValidInitializer_ShouldSetTopologyInitializer()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
-        Func<IChannel, CancellationToken, Task> initializer = (ch, ct) => Task.CompletedTask;
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        IChannel expectedChannel = Mock.Of<IChannel>();
+        var wasCalled = false;
+        Func<IChannel, CancellationToken, Task> initializer = (ch, ct) =>
+        {
+            wasCalled = ReferenceEquals(expectedChannel, ch);
+            return Task.CompletedTask;
+        };
+
+        // Act
+        _ = descriptor.WithTopology(initializer);
+        await descriptor.TopologyInitializer(
+            Mock.Of<IServiceProvider>(),
+            expectedChannel,
+            CancellationToken.None);
+
+        // Assert
+        Assert.True(wasCalled);
+    }
+
+    [Fact]
+    public void WithTopology_ServiceProviderInitializer_ShouldSetTopologyInitializer()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        Func<IServiceProvider, IChannel, CancellationToken, Task> initializer = (sp, ch, ct) => Task.CompletedTask;
 
         // Act
         _ = descriptor.WithTopology(initializer);
 
         // Assert
-        Assert.Equal(initializer, descriptor.TopologyInitializer);
+        Assert.Same(initializer, descriptor.TopologyInitializer);
     }
 
     [Fact]
     public void WithTopology_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
-        _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithTopology(null));
+        _ = Assert.Throws<ArgumentNullException>(() => descriptor.WithTopology((Func<IChannel, CancellationToken, Task>)null));
     }
 
     #endregion
@@ -341,7 +409,7 @@ public class ConsumerDescriptorTests
     public void WhenSerializationFail_ValidHandler_ShouldSetResultForSerializationFailure()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         Func<IAmqpContext, Exception, IAmqpResult> handler = (ctx, ex) => AmqpResults.Nack(true);
 
         // Act
@@ -355,7 +423,7 @@ public class ConsumerDescriptorTests
     public void WhenSerializationFail_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentNullException>(() => descriptor.WhenSerializationFail(null));
@@ -369,7 +437,7 @@ public class ConsumerDescriptorTests
     public void WhenProcessFail_ValidHandler_ShouldSetResultForProcessFailure()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
         Func<IAmqpContext, Exception, IAmqpResult> handler = (ctx, ex) => AmqpResults.Reject(true);
 
         // Act
@@ -383,10 +451,73 @@ public class ConsumerDescriptorTests
     public void WhenProcessFail_Null_ShouldThrowArgumentNullException()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert
         _ = Assert.Throws<ArgumentNullException>(() => descriptor.WhenProcessFail(null));
+    }
+
+    #endregion
+
+    #region WhenResultExecutionFail
+
+    [Fact]
+    public void WhenResultExecutionFail_ValidHandler_ShouldSetResultForResultExecutionFailure()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+        Func<IAmqpContext, Exception, IAmqpResult> handler = (ctx, ex) => AmqpResults.Reject(false);
+
+        // Act
+        _ = descriptor.WhenResultExecutionFail(handler);
+
+        // Assert
+        Assert.Equal(handler, descriptor.ResultForResultExecutionFailure);
+    }
+
+    [Fact]
+    public void WhenResultExecutionFail_Null_ShouldThrowArgumentNullException()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+
+        // Act & Assert
+        _ = Assert.Throws<ArgumentNullException>(() => descriptor.WhenResultExecutionFail(null));
+    }
+
+    #endregion
+
+    #region WithGracefulShutdown
+
+    [Fact]
+    public void WithGracefulShutdown_ValidOptions_ShouldSetGracefulShutdownOptions()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+
+        // Act
+        _ = descriptor.WithGracefulShutdown(options =>
+        {
+            options.CancelContextTokenOnStop = true;
+            options.WaitForInFlightMessages = true;
+            options.DrainTimeout = TimeSpan.FromSeconds(10);
+        });
+
+        // Assert
+        Assert.NotNull(descriptor.GracefulShutdownOptions);
+        Assert.True(descriptor.GracefulShutdownOptions.CancelContextTokenOnStop);
+        Assert.True(descriptor.GracefulShutdownOptions.WaitForInFlightMessages);
+        Assert.Equal(TimeSpan.FromSeconds(10), descriptor.GracefulShutdownOptions.DrainTimeout);
+    }
+
+    [Fact]
+    public void WithGracefulShutdown_InvalidDrainTimeout_ShouldThrowArgumentOutOfRangeException()
+    {
+        // Arrange
+        ConsumerDescriptor descriptor = CreateDescriptor();
+
+        // Act & Assert
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => descriptor.WithGracefulShutdown(options => options.DrainTimeout = TimeSpan.Zero));
     }
 
     #endregion
@@ -397,10 +528,10 @@ public class ConsumerDescriptorTests
     public void FluentApi_ShouldReturnSameDescriptorInstance()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert - all fluent methods should return the descriptor for chaining
-        var result = descriptor
+        IConsumerDescriptor result = descriptor
             .WithPrefetch(10)
             .WithDispatchConcurrency(4)
             .WithExclusive(true)
@@ -410,7 +541,9 @@ public class ConsumerDescriptorTests
             .WithChannel((conn, ct) => Task.FromResult(Mock.Of<IChannel>()))
             .WithTopology((ch, ct) => Task.CompletedTask)
             .WhenSerializationFail((ctx, ex) => AmqpResults.Reject(false))
-            .WhenProcessFail((ctx, ex) => AmqpResults.Nack(false));
+            .WhenProcessFail((ctx, ex) => AmqpResults.Nack(false))
+            .WhenResultExecutionFail((ctx, ex) => AmqpResults.Reject(false))
+            .WithGracefulShutdown(options => options.WaitForInFlightMessages = true);
 
         Assert.NotNull(result);
     }
@@ -423,7 +556,7 @@ public class ConsumerDescriptorTests
     public void Validate_WithValidDefaults_ShouldNotThrow()
     {
         // Arrange
-        var descriptor = CreateDescriptor();
+        ConsumerDescriptor descriptor = CreateDescriptor();
 
         // Act & Assert - should not throw
         descriptor.Validate();
@@ -443,18 +576,18 @@ public class ConsumerDescriptorTests
         services.AddRabbitMQConsumer();
 
         var channelMock = new Mock<IChannel>();
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         var descriptor = new ConsumerDescriptor(sp, queueName, ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
@@ -472,6 +605,8 @@ public class ConsumerDescriptorTests
         _ = Assert.Throws<InvalidOperationException>(() => descriptor.WithTopology((ch, ct) => Task.CompletedTask));
         _ = Assert.Throws<InvalidOperationException>(() => descriptor.WhenSerializationFail((ctx, ex) => AmqpResults.Reject(false)));
         _ = Assert.Throws<InvalidOperationException>(() => descriptor.WhenProcessFail((ctx, ex) => AmqpResults.Nack(false)));
+        _ = Assert.Throws<InvalidOperationException>(() => descriptor.WhenResultExecutionFail((ctx, ex) => AmqpResults.Reject(false)));
+        _ = Assert.Throws<InvalidOperationException>(() => descriptor.WithGracefulShutdown(options => options.WaitForInFlightMessages = true));
     }
 
     #endregion
@@ -488,27 +623,27 @@ public class ConsumerDescriptorTests
         services.AddRabbitMQConsumer();
 
         var channelMock = new Mock<IChannel>();
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         var descriptor = new ConsumerDescriptor(sp, queueName, ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
         // Act
-        var consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
+        IHostedAmqpConsumer consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
 
         // Assert
         Assert.NotNull(consumer);
-        var queueConsumer = Assert.IsType<QueueConsumer>(consumer);
+        QueueConsumer queueConsumer = Assert.IsType<QueueConsumer>(consumer);
         Assert.True(queueConsumer.IsInitialized);
         Assert.False(queueConsumer.WasStarted);
         Assert.False(queueConsumer.IsConsuming);
@@ -531,7 +666,7 @@ public class ConsumerDescriptorTests
 
         _ = services.AddSingleton(firstConnectionMock.Object);
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         var descriptor = new ConsumerDescriptor(
             sp,
@@ -539,7 +674,7 @@ public class ConsumerDescriptorTests
             ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
         // Act
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => descriptor.BuildConsumerAsync(CancellationToken.None));
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(() => descriptor.BuildConsumerAsync(CancellationToken.None));
 
         // Assert
         Assert.Equal("channel factory failed", exception.Message);
@@ -564,10 +699,10 @@ public class ConsumerDescriptorTests
             .ReturnsAsync(workingChannelMock.Object);
 
         _ = services.AddSingleton(workingConnectionMock.Object);
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
         var shouldFailInitialization = true;
 
-        var descriptor = new ConsumerDescriptor(
+        IConsumerDescriptor descriptor = new ConsumerDescriptor(
             sp,
             "test-queue",
             ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg))
@@ -585,7 +720,7 @@ public class ConsumerDescriptorTests
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => descriptor.BuildConsumerAsync(CancellationToken.None));
         _ = descriptor.WithConsumerTag("retry-consumer");
         shouldFailInitialization = false;
-        var consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
+        IHostedAmqpConsumer consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
 
         // Assert
         Assert.NotNull(consumer);

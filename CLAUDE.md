@@ -128,3 +128,32 @@ Uses Jenkins pipeline (see `Jenkinsfile`). Tags ending with `-alpha` publish deb
 - Uses `TreatWarningsAsErrors=true` and `EnforceCodeStyleInBuild=true`
 - Generated interfaces via `AutomaticInterface` source generator (marked with `[GenerateAutomaticInterface]`)
 - MIT licensed under ACADEMIA.DEV
+
+## Task Routing
+
+Policy: quality by default for anything that writes or reviews code; the cheapest model only for mechanical work (running commands, waiting, editing prose). Keep verbose output (builds, test suites, benchmarks, Sonar JSON) out of the main context — delegate it to agents and ask for summaries.
+
+| Workload | Route | Model |
+|---|---|---|
+| Feature design (interactive) | inline in session | session |
+| Specified implementation, samples, renames, warnings | agent `dotnet-implementer` | Opus |
+| Markdown-only edits (docs/, CHANGELOG, READMEs, spec/) | agent `dotnet-implementer` with `model: sonnet` override | Sonnet |
+| SonarCloud/DeepSource cleanup | skill `sonar-triage` → agent `sonar-issue-resolver` | Opus |
+| Ultra-complex bugs, threading, `Consumer/` internals | skill `concurrency-review` → agent `concurrency-specialist` | Fable |
+| Post-implementation review of messaging code | agent `dotnet-messaging-reviewer` | Opus |
+| Writing tests / coverage analysis | agent `test-coverage-analyzer` | Opus |
+| Running builds/tests/containers/benchmarks, waiting on CI | agent `ci-runner` | Haiku |
+| Release, public API surface, benchmarks | skills `release-pack` / `public-api-check` / `benchmark-run` | session |
+
+Rules:
+- Any synchronization-path change in `src/Oragon.RabbitMQ/Consumer/` goes through `concurrency-specialist` first, and is reviewed by `dotnet-messaging-reviewer` afterwards. Green tests are not enough: in 2026-12 the review found 8 real bugs after three green runs.
+- Validation runs (full integration suite, benchmarks) go through `ci-runner`. Exception: to **reproduce or diagnose** a hang/race against a real broker, `concurrency-specialist` runs **filtered** integration tests itself (`--blame-hang`, dumps) — `ci-runner` only reports.
+- Trivial renames go to `dotnet-implementer` (not Haiku — retry loops under TreatWarningsAsErrors cost more than getting it right the first time).
+- Benchmarks: never the full suite by default (173 benchmarks, ~5h for before × after). Use the subset and the back-to-back procedure in `.claude/skills/benchmark-run/SKILL.md`.
+- While a benchmark runs, no other agent builds or runs tests. Agents may keep editing; check `pgrep -f Oragon.RabbitMQ.Benchmarks` before building. To edit code during a measurement, measure a snapshot outside the repo.
+- Agents that edit files in parallel must have disjoint file sets (for example, one in `src/`/`tests/`, another only in markdown).
+
+Spawning agents:
+- Spawn without a `name` (one-shot, background) unless you need back-and-forth: named agents stay alive waiting for messages and look like they are still running.
+- Ask for short reports (≤ ~80 lines) with details in a scratchpad file; long reports get truncated.
+- An agent must not leave `run_in_background` commands pending when it reports, or its report cannot be delivered.

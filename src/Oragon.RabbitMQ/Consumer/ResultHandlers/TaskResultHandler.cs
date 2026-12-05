@@ -44,8 +44,7 @@ public class TaskResultHandler : IResultHandler
         }
         catch (Exception exception)
         {
-            context.LogException(exception);
-            return this.consumerDescriptor.ResultForProcessFailure(context, exception);
+            return this.consumerDescriptor.ResolveProcessFailure(context, exception);
         }
         return AmqpResults.Ack();
     }

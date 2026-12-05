@@ -64,8 +64,7 @@ public class TaskOfAmqpResultResultHandler : IResultHandler
         }
         catch (Exception exception)
         {
-            context.LogException(exception);
-            return this.consumerDescriptor.ResultForProcessFailure(context, exception);
+            return this.consumerDescriptor.ResolveProcessFailure(context, exception);
         }
 
         IAmqpResult result = this.resultExtractor(dispatchResult)
