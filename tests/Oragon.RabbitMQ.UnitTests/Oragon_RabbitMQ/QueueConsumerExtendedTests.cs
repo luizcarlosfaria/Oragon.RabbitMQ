@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Oragon.RabbitMQ.Consumer;
+using Oragon.RabbitMQ.Consumer.Actions;
 using Oragon.RabbitMQ.Consumer.Dispatch.Attributes;
 using Oragon.RabbitMQ.TestsExtensions;
 using RabbitMQ.Client;
@@ -23,6 +24,19 @@ public class QueueConsumerExtendedTests
         public string Value { get; set; }
     }
 
+    private sealed class CapturingAckResult : IAmqpResult
+    {
+        public CancellationToken CapturedToken { get; private set; }
+
+        public Task ExecuteAsync(IAmqpContext context)
+        {
+            this.CapturedToken = context.CancellationToken;
+            return context.Channel
+                .BasicAckAsync(context.Request.DeliveryTag, false, context.CancellationToken)
+                .AsTask();
+        }
+    }
+
     private static (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) BuildTestInfrastructure(
         string queueName = "test-queue",
         Action<Mock<IChannel>> configureChannel = null)
@@ -40,18 +54,18 @@ public class QueueConsumerExtendedTests
 
         configureChannel?.Invoke(channelMock);
 
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue(queueName, ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
@@ -64,8 +78,8 @@ public class QueueConsumerExtendedTests
     public async Task InitializeAsync_AlreadyInitialized_ShouldThrowInvalidOperationException()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
 
@@ -87,7 +101,7 @@ public class QueueConsumerExtendedTests
     {
         // Arrange
         var loggerMock = new Mock<ILogger<QueueConsumer>>();
-        var descriptorSp = Mock.Of<IServiceProvider>();
+        IServiceProvider descriptorSp = Mock.Of<IServiceProvider>();
         var descriptor = new ConsumerDescriptor(descriptorSp, "test-queue",
             ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
@@ -101,8 +115,8 @@ public class QueueConsumerExtendedTests
     public async Task StartAsync_AlreadyConsuming_ShouldThrowInvalidOperationException()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
 
@@ -122,10 +136,10 @@ public class QueueConsumerExtendedTests
     public async Task StopAsync_WhenStarted_ShouldCallBasicCancel()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
         _ = channelMock.Setup(it => it.BasicCancelAsync(It.IsAny<string>(), false, It.IsAny<CancellationToken>()));
 
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
 
@@ -141,13 +155,144 @@ public class QueueConsumerExtendedTests
     }
 
     [Fact]
+    public async Task StopAsync_WithGracefulShutdown_ShouldSendBasicCancelBoundedByBudgetNotByHostToken()
+    {
+        // Arrange
+        CancellationToken basicCancelToken = default;
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        _ = channelMock
+            .Setup(it => it.BasicCancelAsync(It.IsAny<string>(), false, It.IsAny<CancellationToken>()))
+            .Callback<string, bool, CancellationToken>((_, _, cancellationToken) => basicCancelToken = cancellationToken)
+            .Returns(Task.CompletedTask);
+
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
+        IConsumerDescriptor descriptor = consumerServer.ConsumerDescriptors.Single();
+        _ = descriptor.WithGracefulShutdown(options =>
+        {
+            options.WaitForInFlightMessages = true;
+            options.DrainTimeout = TimeSpan.FromSeconds(10);
+        });
+
+        await consumerServer.StartAsync(CancellationToken.None);
+
+        var queueConsumer = (QueueConsumer)consumerServer.Consumers.Single();
+        using var stopCts = new CancellationTokenSource();
+        await stopCts.CancelAsync();
+
+        // Act - must complete without throwing even with the host token already canceled
+        await queueConsumer.StopAsync(stopCts.Token);
+
+        // Assert - the basic.cancel is sent with the budget token only: an already canceled host token bounds the
+        // WAIT, never whether the cancellation is sent (the client does not send it with a canceled token).
+        Assert.True(basicCancelToken.CanBeCanceled);
+        Assert.False(basicCancelToken.IsCancellationRequested);
+        channelMock.Verify(it => it.BasicCancelAsync(It.IsAny<string>(), false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task StopAsync_WithGracefulShutdown_ShouldKeepResultExecutionTokenAliveAfterHandlerTokenIsCanceled()
+    {
+        // Arrange
+        const string consumerTag = "consumerTag";
+        const string queueName = "test-queue";
+
+        ServiceCollection services = new();
+        services.AddRabbitMQConsumer();
+
+        AsyncEventingBasicConsumer queueConsumer = null;
+        CancellationToken ackToken = default;
+
+        var channelMock = new Mock<IChannel>();
+        _ = channelMock.Setup(it => it.BasicConsumeAsync(
+            It.Is<string>(queue => queue == queueName),
+            false,
+            It.IsAny<string>(),
+            true,
+            false,
+            It.IsAny<IDictionary<string, object>>(),
+            It.IsAny<IAsyncBasicConsumer>(),
+            It.IsAny<CancellationToken>()))
+            .Callback((string queue, bool autoAck, string tag, bool noLocal, bool exclusive, IDictionary<string, object> arguments, IAsyncBasicConsumer consumer, CancellationToken cancellationToken) => queueConsumer = (AsyncEventingBasicConsumer)consumer)
+            .ReturnsAsync(consumerTag);
+        // Like the real client: the cancel-ok reaches the consumer through the dispatcher (drain waits for it).
+        _ = channelMock.Setup(it => it.BasicCancelAsync(consumerTag, false, It.IsAny<CancellationToken>()))
+            .Returns(() => queueConsumer.HandleBasicCancelOkAsync(consumerTag));
+        _ = channelMock.Setup(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()))
+            .Callback<ulong, bool, CancellationToken>((_, _, cancellationToken) => ackToken = cancellationToken)
+            .Returns(ValueTask.CompletedTask);
+
+        IChannel channel = channelMock.Object;
+        var connectionMock = new Mock<IConnection>();
+        _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(channel);
+        _ = services.AddSingleton(connectionMock.Object);
+        _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
+        _ = services.AddNewtonsoftAmqpSerializer();
+
+        ServiceProvider sp = services.BuildServiceProvider();
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerTokenCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = new CapturingAckResult();
+
+        _ = sp.MapQueue(queueName, async Task<IAmqpResult> (TestMessage message, CancellationToken cancellationToken) =>
+            {
+                using CancellationTokenRegistration registration = cancellationToken.Register(() => handlerTokenCanceled.SetResult());
+
+                handlerStarted.SetResult();
+                await releaseHandler.Task.ConfigureAwait(false);
+
+                return result;
+            })
+            .WithGracefulShutdown(options =>
+            {
+                options.CancelContextTokenOnStop = true;
+                options.WaitForInFlightMessages = true;
+                options.DrainTimeout = TimeSpan.FromSeconds(5);
+            });
+
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
+        IHostedService hostedService = sp.GetRequiredService<IHostedService>();
+        await hostedService.StartAsync(CancellationToken.None);
+
+        SafeRunner.Wait(() => queueConsumer != null);
+
+        byte[] bytes = Encoding.UTF8.GetBytes("{}");
+        Task deliveryTask = queueConsumer.HandleBasicDeliverAsync(
+            consumerTag: consumerTag,
+            deliveryTag: 1,
+            redelivered: false,
+            exchange: "e",
+            routingKey: "r",
+            properties: new BasicProperties().ToReadOnly(),
+            body: new ReadOnlyMemory<byte>(bytes));
+
+        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        var consumer = (QueueConsumer)consumerServer.Consumers.Single();
+        Task stopTask = consumer.StopAsync(CancellationToken.None);
+        await handlerTokenCanceled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Act
+        releaseHandler.SetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(3));
+        await deliveryTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Assert
+        Assert.True(result.CapturedToken.CanBeCanceled);
+        Assert.False(result.CapturedToken.IsCancellationRequested);
+        Assert.False(ackToken.IsCancellationRequested);
+        channelMock.Verify(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task StopAsync_WhenNotStarted_ShouldNotCallBasicCancel()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
 
-        var descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
-        var consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
+        IConsumerDescriptor descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
+        IHostedAmqpConsumer consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
         var queueConsumer = (QueueConsumer)consumer;
 
         Assert.True(queueConsumer.IsInitialized);
@@ -170,7 +315,7 @@ public class QueueConsumerExtendedTests
     {
         // Arrange
         var loggerMock = new Mock<ILogger<QueueConsumer>>();
-        var descriptorSp = Mock.Of<IServiceProvider>();
+        IServiceProvider descriptorSp = Mock.Of<IServiceProvider>();
         var descriptor = new ConsumerDescriptor(descriptorSp, "test-queue",
             ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
@@ -186,11 +331,11 @@ public class QueueConsumerExtendedTests
     public async Task StateProperties_AfterInitialize_ShouldBeInitializedOnly()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        IConsumerDescriptor descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
 
         // Act
-        var consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
+        IHostedAmqpConsumer consumer = await descriptor.BuildConsumerAsync(CancellationToken.None);
         var queueConsumer = (QueueConsumer)consumer;
 
         // Assert
@@ -203,8 +348,8 @@ public class QueueConsumerExtendedTests
     public async Task StateProperties_AfterStart_ShouldBeAllTrue()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         // Act
         await consumerServer.StartAsync(CancellationToken.None);
@@ -220,8 +365,8 @@ public class QueueConsumerExtendedTests
     public async Task StateProperties_AfterStop_WasStartedShouldRemainTrue()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
         var queueConsumer = (QueueConsumer)consumerServer.Consumers.Single();
@@ -255,18 +400,18 @@ public class QueueConsumerExtendedTests
             It.IsAny<IAsyncBasicConsumer>(),
             It.IsAny<CancellationToken>()))
             .ReturnsAsync("tag");
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue("test-queue", ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg))
             .WithTopology((ch, ct) =>
@@ -275,7 +420,7 @@ public class QueueConsumerExtendedTests
                 return Task.CompletedTask;
             });
 
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         // Act
         await consumerServer.StartAsync(CancellationToken.None);
@@ -288,8 +433,8 @@ public class QueueConsumerExtendedTests
     public async Task InitializeAsync_ShouldNotCreateExtraValidationChannel()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        IConsumerDescriptor descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
 
         // Act
         _ = await descriptor.BuildConsumerAsync(CancellationToken.None);
@@ -335,12 +480,12 @@ public class QueueConsumerExtendedTests
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue("test-queue", ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg))
             .WithConnection((_, _) => Task.FromResult(connections.Dequeue()));
 
-        var descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
+        IConsumerDescriptor descriptor = sp.GetRequiredService<ConsumerServer>().ConsumerDescriptors.Single();
 
         // Act
         _ = await descriptor.BuildConsumerAsync(CancellationToken.None);
@@ -358,8 +503,8 @@ public class QueueConsumerExtendedTests
     public async Task DisposeAsync_AfterStart_ShouldCleanup()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
         var queueConsumer = (QueueConsumer)consumerServer.Consumers.Single();
@@ -410,12 +555,12 @@ public class QueueConsumerExtendedTests
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue("test-queue", ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg))
             .WithConnection((_, _) => Task.FromResult(connections.Dequeue()));
 
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         await consumerServer.StartAsync(CancellationToken.None);
         var queueConsumer = (QueueConsumer)consumerServer.Consumers.Single();
@@ -431,8 +576,8 @@ public class QueueConsumerExtendedTests
     public async Task DisposeAsync_WhenConnectionIsSingleton_ShouldNotCloseOrDisposeConnection()
     {
         // Arrange
-        var (sp, channelMock, connectionMock) = BuildTestInfrastructure();
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        (ServiceProvider sp, Mock<IChannel> channelMock, Mock<IConnection> connectionMock) = BuildTestInfrastructure();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         connectionMock.Setup(it => it.IsOpen).Returns(true);
 
@@ -451,7 +596,7 @@ public class QueueConsumerExtendedTests
     {
         // Arrange
         var loggerMock = new Mock<ILogger<QueueConsumer>>();
-        var descriptorSp = Mock.Of<IServiceProvider>();
+        IServiceProvider descriptorSp = Mock.Of<IServiceProvider>();
         var descriptor = new ConsumerDescriptor(descriptorSp, "test-queue",
             ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
@@ -471,7 +616,7 @@ public class QueueConsumerExtendedTests
     #region Message Processing - Nack on exception in result execution
 
     [Fact]
-    public async Task ReceiveAsync_WhenResultExecutionThrows_ShouldNackMessage()
+    public async Task ReceiveAsync_WhenResultExecutionThrowsAfterSettlementAttempt_ShouldNackDelivery()
     {
         // Arrange
         string consumerTag = "consumerTag";
@@ -500,22 +645,22 @@ public class QueueConsumerExtendedTests
             .ThrowsAsync(new InvalidOperationException("Ack failed"));
         _ = channelMock.Setup(it => it.BasicNackAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()));
 
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue(queueName, ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
-        var hostedService = sp.GetRequiredService<IHostedService>();
+        IHostedService hostedService = sp.GetRequiredService<IHostedService>();
         await hostedService.StartAsync(CancellationToken.None);
 
         SafeRunner.Wait(() => queueConsumer != null);
@@ -533,7 +678,8 @@ public class QueueConsumerExtendedTests
             properties: properties,
             body: new ReadOnlyMemory<byte>(bytes));
 
-        // Assert - Nack should have been called as fallback
+        // Assert - default WhenResultExecutionFail is Nack(requeue: false), matching the pre-1.10 fallback.
+        channelMock.Verify(it => it.BasicAckAsync(1, false, It.IsAny<CancellationToken>()), Times.Once);
         channelMock.Verify(it => it.BasicNackAsync(1, false, false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -570,22 +716,22 @@ public class QueueConsumerExtendedTests
         // Nack should NOT be called, but if handler throws on null it will happen
         _ = channelMock.Setup(it => it.BasicNackAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()));
 
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue(queueName, ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg));
 
-        var hostedService = sp.GetRequiredService<IHostedService>();
+        IHostedService hostedService = sp.GetRequiredService<IHostedService>();
         await hostedService.StartAsync(CancellationToken.None);
 
         SafeRunner.Wait(() => queueConsumer != null);
@@ -634,23 +780,23 @@ public class QueueConsumerExtendedTests
             .ReturnsAsync("tag");
         _ = channelMock.Setup(it => it.BasicQosAsync(0, expectedPrefetch, false, It.IsAny<CancellationToken>()));
 
-        var channel = channelMock.Object;
+        IChannel channel = channelMock.Object;
 
         var connectionMock = new Mock<IConnection>();
         _ = connectionMock.Setup(it => it.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>())).ReturnsAsync(channel);
-        var connection = connectionMock.Object;
+        IConnection connection = connectionMock.Object;
         _ = services.AddSingleton(connection);
 
         _ = services.AddLogging(loggingBuilder => loggingBuilder.AddConsole());
         _ = services.AddNewtonsoftAmqpSerializer();
         _ = services.AddScoped<TestService>();
 
-        var sp = services.BuildServiceProvider();
+        ServiceProvider sp = services.BuildServiceProvider();
 
         _ = sp.MapQueue("test-queue", ([FromServices] TestService svc, [FromBody] TestMessage msg) => svc.HandleAsync(msg))
             .WithPrefetch(expectedPrefetch);
 
-        var consumerServer = sp.GetRequiredService<ConsumerServer>();
+        ConsumerServer consumerServer = sp.GetRequiredService<ConsumerServer>();
 
         // Act
         await consumerServer.StartAsync(CancellationToken.None);

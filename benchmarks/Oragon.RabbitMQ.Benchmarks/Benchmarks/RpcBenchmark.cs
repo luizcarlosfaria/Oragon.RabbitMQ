@@ -65,8 +65,8 @@ public class RpcBenchmark
         this.replyQueue = RabbitMqFixture.GenerateQueueName();
 
         using IChannel setupChannel = this.connection.CreateChannelAsync().GetAwaiter().GetResult();
-        _ = setupChannel.QueueDeclareAsync(this.requestQueue, false, false, false).GetAwaiter().GetResult();
-        _ = setupChannel.QueueDeclareAsync(this.replyQueue, false, false, false).GetAwaiter().GetResult();
+        _ = setupChannel.QueueDeclareAsync(this.requestQueue, durable: true, exclusive: false, autoDelete: false).GetAwaiter().GetResult();
+        _ = setupChannel.QueueDeclareAsync(this.replyQueue, durable: true, exclusive: false, autoDelete: false).GetAwaiter().GetResult();
         setupChannel.CloseAsync().GetAwaiter().GetResult();
 
         // Pre-build Oragon infrastructure (P7 fix: move out of benchmark method)

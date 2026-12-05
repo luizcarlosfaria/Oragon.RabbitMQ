@@ -16,6 +16,8 @@ public class ConsumerServer : IHostedService, IAsyncDisposable
 
     private static readonly Action<ILogger, Exception> s_logConsumerFailedToStart = LoggerMessage.Define(LogLevel.Critical, new EventId(2, "ConsumerFailedToStart"), "Consumer failed to start - configuration error detected. Failing fast.");
 
+    private static readonly Action<ILogger, Exception> s_logConsumerFailedToStop = LoggerMessage.Define(LogLevel.Error, new EventId(3, "ConsumerFailedToStop"), "Consumer failed to stop. The remaining consumers are still stopped.");
+
     private readonly ILogger<ConsumerServer> logger;
     private bool disposedValue;
 
@@ -102,14 +104,44 @@ public class ConsumerServer : IHostedService, IAsyncDisposable
     /// </summary>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
+    /// <remarks>
+    /// Consumers are stopped in parallel, all with the host token, so their drain budgets overlap instead of adding
+    /// up. Each stop waits for that consumer's admitted handlers (bounded by its shutdown budget and by the host
+    /// token), which must happen here: the host disposes the container (connection, singletons) only after the stop.
+    /// Every consumer is stopped even when another one fails; a single failure is rethrown as is, several are
+    /// rethrown as an <see cref="AggregateException"/>. <see cref="IsReadOnly"/> is reset in every case.
+    /// </remarks>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        foreach (IHostedAmqpConsumer consumer in this.internalConsumers.NewReverseList())
+        Task allStopped = Task.WhenAll(this.internalConsumers.Select(consumer => this.StopConsumerAsync(consumer, cancellationToken)));
+
+        try
+        {
+            await allStopped.ConfigureAwait(true);
+        }
+        catch (Exception) when (allStopped.Exception is { InnerExceptions.Count: > 1 } aggregate)
+        {
+            throw aggregate.Flatten();
+        }
+        finally
+        {
+            // Every consumer was asked to stop, whatever the outcome (faults, or only cancellations, where WhenAll is
+            // canceled and carries no exception): the server is no longer running.
+            this.IsReadOnly = false;
+        }
+    }
+
+    private async Task StopConsumerAsync(IHostedAmqpConsumer consumer, CancellationToken cancellationToken)
+    {
+        try
         {
             await consumer.StopAsync(cancellationToken).ConfigureAwait(true);
         }
-
-        this.IsReadOnly = false;
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            s_logConsumerFailedToStop(this.logger, ex);
+            throw;
+        }
     }
 
     /// <summary>

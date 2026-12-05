@@ -11,7 +11,7 @@ namespace Oragon.RabbitMQ.Consumer.Actions;
 /// <remarks>This class encapsulates the details required to forward messages to a RabbitMQ exchange, including
 /// the exchange name, routing key,  mandatory flag, and the objects to be forwarded. It is designed to be used in
 /// AMQP-based messaging scenarios.
-/// BasicProperties.[DeliveryMode|MessageId|CorrelationId] will be overrided after action BasicPropertiesConfigureAction execution.
+/// BasicProperties.[DeliveryModeType|MessageId|CorrelationId] will be overrided after action BasicPropertiesConfigureAction execution.
 /// </remarks>
 /// <typeparam name="T">The type of objects being forwarded.</typeparam>
 public class ForwardResult<T> : IAmqpResult
@@ -83,7 +83,11 @@ public class ForwardResult<T> : IAmqpResult
         {
             // Create a dedicated channel for forwarding to avoid race conditions
             // when the consumer channel is used concurrently
-            using IChannel forwardChannel = await context.Connection.CreateChannelAsync().ConfigureAwait(true);
+            using IChannel forwardChannel = await context.Connection.CreateChannelAsync(
+                new CreateChannelOptions(
+                    publisherConfirmationsEnabled: true,
+                    publisherConfirmationTrackingEnabled: true),
+                context.CancellationToken).ConfigureAwait(true);
 
             try
             {
@@ -94,7 +98,20 @@ public class ForwardResult<T> : IAmqpResult
             }
             finally
             {
-                await forwardChannel.CloseAsync().ConfigureAwait(true);
+                try
+                {
+                    await forwardChannel.CloseAsync(cancellationToken: CancellationToken.None).ConfigureAwait(true);
+                }
+                finally
+                {
+                    // CloseAsync completes when this channel's dispatcher worker task completes, which runs its continuations
+                    // INLINE on the worker's thread, possibly ahead of the connection reader loop (which awaits the same task
+                    // while processing channel.close-ok). Continuing inline hands that thread to the rest of the consumer
+                    // pipeline and the next handler; a synchronous wait there that needs the reader loop deadlocks the
+                    // connection. ForceYielding only yields on an already-completed task (on a pending task the async builder
+                    // still runs the continuation inline), hence the explicit yield instead of ConfigureAwait on CloseAsync.
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.ContinueOnCapturedContext);
+                }
             }
         }
     }
@@ -114,11 +131,14 @@ public class ForwardResult<T> : IAmqpResult
         forwardBasicProperties.MessageId = Guid.NewGuid().ToString("D");
         forwardBasicProperties.CorrelationId = context.Request.BasicProperties.MessageId ?? context.Request.BasicProperties.CorrelationId;
 
+        // With publisher confirmation tracking enabled, mandatory: true makes the client
+        // surface an unroutable message as a PublishException — the caller's choice.
         await channel.BasicPublishAsync(
             exchange: this.Exchange,
             routingKey: this.RoutingKey,
             mandatory: this.Mandatory,
             basicProperties: forwardBasicProperties,
-            body: context.Serializer.Serialize(forwardBasicProperties, objectToForward)).ConfigureAwait(true);
+            body: context.Serializer.Serialize(forwardBasicProperties, objectToForward),
+            cancellationToken: context.CancellationToken).ConfigureAwait(true);
     }
 }
